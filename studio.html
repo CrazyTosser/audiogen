@@ -1,15 +1,25 @@
 <!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AudioGen · Студия</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f6f5f0;color:#242d2a;font:15px system-ui}header,nav,footer,.line{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header{background:#153e36;color:white;padding:18px 5%}b{font-size:21px;letter-spacing:-.7px}header b:before{content:'▎▌▏▍';color:#acf19d;font-size:19px;margin-right:10px}main{max-width:1080px;margin:auto;padding:28px 20px 110px}nav{padding-bottom:22px;border-bottom:1px solid #d5dad3}label,small,.muted{color:#5d6b66;font-size:13px}select,button,input,a{border:1px solid #cdd6cf;background:white;color:#214c40;padding:9px 13px;border-radius:8px;font:inherit}button,a{cursor:pointer;font-weight:600;text-decoration:none}button:hover,a:hover{background:#e2f1e4}button:disabled{opacity:.5;cursor:default}select{display:block;width:100%;margin-top:5px;font-size:15px}label{min-width:0}nav label{flex:1;min-width:140px}nav label:nth-child(2){flex:2}h1{font:normal 32px Georgia;margin:24px 0 7px}article{background:white;border:1px solid #dce1db;border-radius:14px;margin:15px 0;padding:16px 20px}article:focus-within{border-color:#40816c;box-shadow:0 0 0 2px #dcebe2}textarea{display:block;width:100%;background:#fafbf8;border:1px solid #e6ebe4;border-radius:8px;padding:12px;font:21px/1.5 Georgia;color:#222;resize:vertical;margin:12px 0}input{width:90px}footer{position:fixed;bottom:0;background:white;left:0;right:0;padding:14px 5%;border-top:1px solid #ddd}footer span,.push{margin-right:auto}.primary{background:#17604d;color:white;border:0;padding:12px 18px}.primary:hover{background:#124536}audio{max-width:100%;height:38px}#msg{max-width:50vw;max-height:80px;overflow:auto}#error{color:#ad322a}header span{color:#cae2d7}.num{font-variant-numeric:tabular-nums;color:#17604d;font-weight:650}main[aria-busy=true]{opacity:.65} [hidden]{display:none}
+*{box-sizing:border-box}body{margin:0;background:#f6f5f0;color:#242d2a;font:15px system-ui}header,nav,footer,.line{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header{background:#153e36;color:white;padding:18px 5%}b{font-size:21px;letter-spacing:-.7px}header b:before{content:'▎▌▏▍';color:#acf19d;font-size:19px;margin-right:10px}main{max-width:1080px;margin:auto;padding:28px 20px 110px}nav{padding-bottom:22px;border-bottom:1px solid #d5dad3}label,small,.muted{color:#5d6b66;font-size:13px}select,button,input,a{border:1px solid #cdd6cf;background:white;color:#214c40;padding:9px 13px;border-radius:8px;font:inherit}button,a{cursor:pointer;font-weight:600;text-decoration:none}button:hover,a:hover{background:#e2f1e4}button:disabled{opacity:.5;cursor:default}select{display:block;width:100%;margin-top:5px;font-size:15px}label{min-width:0}nav label{flex:1;min-width:140px}nav label:nth-child(2){flex:2}h1{font:normal 32px Georgia;margin:24px 0 7px}article{background:white;border:1px solid #dce1db;border-radius:14px;margin:15px 0;padding:16px 20px}article:focus-within{border-color:#40816c;box-shadow:0 0 0 2px #dcebe2}textarea{display:block;width:100%;background:#fafbf8;border:1px solid #e6ebe4;border-radius:8px;padding:12px;font:21px/1.5 Georgia;color:#222;resize:vertical;margin:12px 0}input{width:90px}footer{position:fixed;bottom:0;background:white;left:0;right:0;padding:14px 5%;border-top:1px solid #ddd}footer span,.push{margin-right:auto}.primary{background:#17604d;color:white;border:0;padding:12px 18px}.primary:hover{background:#124536}audio{max-width:100%;height:38px}#msg{max-width:50vw;max-height:80px;overflow:auto}#error{color:#ad322a}header span{color:#cae2d7}.num{font-variant-numeric:tabular-nums;color:#17604d;font-weight:650} [hidden]{display:none}
+article[data-job=running]{border-color:#168169;background:#f3fff9}
+[data-job=running] small{color:#10604e;font-weight:650}
+[data-job=queued] small{color:#8e5c15}
+[data-job=failed] small{color:#b12f24}
+[data-job=running] small:before{content:"";display:inline-block;width:12px;height:12px;border:2px solid #add9c8;border-top-color:#10604e;border-radius:50%;vertical-align:-3px;margin-right:8px;animation:rotate .8s linear infinite}
+@keyframes rotate{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){[data-job=running] small:before{animation:none}}
+#import{margin-top:20px;padding:18px;border:1px solid #b8d7ca;background:#edf8f1;border-radius:12px}
+#import progress{width:100%;height:13px;accent-color:#17604d;margin-top:12px}
+#add{align-self:end}#phase{overflow-wrap:anywhere}
 </style>
 <header><b>AudioGen</b><span> / Студия озвучки</span></header>
-<main id="main"><nav><label>Книга<select id="book"></select></label><label>Глава<select id="chapter"></select></label><label>Голос<select id="voice"></select></label></nav>
+<main id="main"><nav><label>Книга<select id="book"></select></label><label>Глава<select id="chapter"></select></label><label>Голос<select id="voice"></select></label><button id="add" class="primary">＋ Добавить FB2</button><input id="file" type="file" accept=".fb2" hidden></nav>
+<section id="import" hidden aria-live="polite"><div class="line"><strong id="phase" class="push"></strong><span id="counts"></span></div><progress id="bar" aria-label="Обработка книги"></progress></section>
 <h1 id="heading">Подготовка текста…</h1><div class="line"><small id="stats" class="push"></small><a id="download" hidden download="chapter.wav">Скачать WAV ↓</a></div>
-<p class="muted">Поставьте курсор после гласной и нажмите «Ударение». Повторное нажатие снимает знак.</p>
 <div id="list"></div></main>
 <footer><span id="msg" role="status"></span><button id="save">Сохранить</button><button class="primary" id="build">Собрать главу</button></footer>
-<template id="card"><article><div class="line"><span class="num"></span><small class="push"></small><button class="accent">а́ &nbsp; Ударение</button></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="gen"></button></div></article></template>
+<template id="card"><article><div class="line"><span class="num"></span><small class="push"></small></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="gen"></button></div></article></template>
 <script>
 const $=id=>document.getElementById(id), book=$('book'), chapter=$('chapter'), voice=$('voice')
 let state, dirty=false, busy=false, selection
@@ -21,14 +31,14 @@ function status(text,error=false){$('msg').textContent=text;$('msg').style.color
 async function task(text,fn){
  if(busy)return
  busy=true;$('main').inert=true;$('main').ariaBusy='true';status(text)
- try{await fn();status('Сохранено')}catch(e){status(e.message,true)}
+ try{await fn();status(state?.error|| (state?.active?'Озвучка в фоне · Можно выбрать другую главу':'Сохранено'),!!state?.error)}catch(e){status(e.message,true)}
  finally{busy=false;$('main').inert=false;$('main').ariaBusy='false'}
 }
 function options(el,arr,numeric=false){el.replaceChildren(...arr.map((t,i)=>new Option(numeric?(i+1)+' · '+t:t,numeric?i+1:t)))}
 function draw(s){
  state=s;dirty=false
  $('heading').textContent=chapter.selectedOptions[0].text
- $('stats').textContent='Готово '+s.rows.filter(r=>r.audio).length+' из '+s.rows.length+'   ·   '+(s.auto?'RUAccent':'Ручные ударения')
+ $('stats').textContent='Готово '+s.rows.filter(r=>r.audio).length+' из '+s.rows.length
  $('download').hidden=!s.compiled;$('download').href='/'+s.id+'/chapter.wav?v='+s.version
  $('build').textContent=s.rows.every(r=>r.audio)?'Собрать главу':'Озвучить и собрать'
  $('list').replaceChildren()
@@ -45,20 +55,20 @@ function draw(s){
    q('small').textContent=(has?'Готово':'Без записи')+' · '+t.value.length+'/240'
   }
   refresh()
-  t.oninput=g.oninput=()=>{dirty=true;$('download').hidden=true;status('Есть несохранённые правки');refresh()}
-  q('.accent').onclick=()=>{
-   let p=t.selectionEnd,v=t.value
-   if(v[p-1]==='́')p--
-   if(!/[аеёиоуыэюя]/i.test(v[p-1]||''))return status('Поставьте курсор после гласной',true)
-   if(v[p]==='́')t.setRangeText('',p,p+1,'end')
-   else if(v.length<240)t.setRangeText('́',p,p,'end')
-   else return status('Достигнут лимит символов',true)
-   t.focus();t.oninput()
-  }
+  t.oninput=g.oninput=()=>{
+   const clean=t.value.replace(/[\u0301\u0341]/g,'')
+   if(clean!==t.value)t.value=clean
+   dirty=true;$('download').hidden=true;status('Есть несохранённые правки');refresh()}
   btn.onclick=()=>generate(i)
   $('list').append(el)
  })
  selection=[book.value,chapter.value,voice.value]
+ $('save').disabled=$('build').disabled=s.active
+ if(s.active){
+  $('build').textContent='Озвучка в фоне'
+  $('list').querySelectorAll('input,textarea,button').forEach(el=>el.disabled=true)
+  setTimeout(()=>watchChapter(s),100)
+ }
 }
 async function save(){
  if(!dirty)return
@@ -66,11 +76,92 @@ async function save(){
  draw(await api('save',{id:state.id,version:state.version,rows}))
 }
 async function open(){draw(await api('open',{book:book.value,chapter:+chapter.value,voice:voice.value}))}
-function generate(index){task('Идёт озвучка…',async()=>{
+function displayJobs(jobs){
+ const labels={queued:'В очереди',running:'Озвучивается',done:'Готово',failed:'Ошибка'}
+ const active=[]
+ let queued=0,done=0,failed=0
+ for(const [key,job] of Object.entries(jobs)){
+  const i=Number(key),card=$('list').children[i]
+  if(job==='running')active.push('№ '+(i+1))
+  if(job==='queued')queued++
+  if(job==='done')done++
+  if(job==='failed')failed++
+  if(card.dataset.job!==job){
+   card.dataset.job=job
+   card.querySelector('small').textContent=labels[job]
+  }
+ }
+ const total=Object.keys(jobs).length
+ const live=active.length?'Озвучивается '+active.join(', '):queued?'Ожидание':'Сборка WAV'
+ status(live+' · В очереди '+queued+' · Готово '+done+'/'+total+(failed?' · Ошибок '+failed:''),failed>0)
+}
+async function watchChapter(snapshot){
+ if(state!==snapshot)return
+ try{
+  const data=await api('progress',{id:snapshot.id})
+  if(state!==snapshot)return
+  if(!busy){
+   if(data.active)displayJobs(data.jobs)
+   else{
+    const updated=await api('open',{book:selection[0],chapter:+selection[1],voice:selection[2]})
+    if(state!==snapshot)return
+    if(!busy){
+     draw(updated)
+     status(updated.error||'Озвучка завершена',!!updated.error)
+     return
+    }
+   }
+  }
+ }catch(e){if(state===snapshot&&!busy)status('Нет связи с очередью',true)}
+ if(state===snapshot)setTimeout(()=>watchChapter(snapshot),500)
+}
+function generate(index){task('Подготовка очереди…',async()=>{
  await save()
- try{draw(await api('generate',{id:state.id,version:state.version,index}))}
- catch(e){await open();throw e}
+ draw(await api('enqueue',{id:state.id,version:state.version,index}))
 })}
+$('add').onclick=()=>$('file').click()
+$('file').onchange=()=>{
+ const file=$('file').files[0]
+ $('file').value=''
+ if(!file)return
+ task('Добавление книги…',async()=>{
+  if(!file.name.toLowerCase().endsWith('.fb2')||!file.size||file.size>64*1024*1024)
+   throw Error('Выберите непустой FB2 до 64 МБ')
+  await save()
+  scrollTo(0,0)
+  const bar=$('bar'),panel=$('import')
+  panel.hidden=false;bar.removeAttribute('value')
+  $('phase').textContent='Загрузка · '+file.name
+  $('counts').textContent=''
+  try{
+   const res=await fetch('/upload',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Book-Name':encodeURIComponent(file.name)},body:file})
+   if(!res.ok)throw Error('Не удалось загрузить книгу (HTTP '+res.status+')')
+   const reader=res.body.pipeThrough(new TextDecoderStream()).getReader()
+   let buffer='',result
+   while(true){
+    const chunk=await reader.read()
+    if(chunk.done)break
+    buffer+=chunk.value
+    const lines=buffer.split('\n')
+    buffer=lines.pop()
+    for(const line of lines){
+     const event=JSON.parse(line)
+     if(event.error)throw Error(event.error)
+     if(event.result){result=event.result;continue}
+     $('phase').textContent=event.stage+' · '+file.name
+     if(event.total){
+      bar.max=event.total;bar.value=event.done
+      $('counts').textContent='Глава '+event.chapter+' из '+event.chapters+' · '+event.done+' / '+event.total+' · '+Math.floor(100*event.done/event.total)+'%'
+     }
+    }
+   }
+   if(!result)throw Error('Обработка прервана. Проверьте список книг.')
+   const next=await api('open',{book:result.name,chapter:1,voice:voice.value})
+   book.add(new Option(result.name,result.name));book.value=result.name
+   options(chapter,result.titles,true);draw(next)
+  }finally{panel.hidden=true}
+ })
+}
 async function loadBook(){const names=await api('chapters',{book:book.value});if(!names.length)throw Error('Книга без текста');options(chapter,names,true)}
 for(const el of [book,chapter,voice])el.onchange=()=>task('Подготовка главы…',async()=>{
  const old=selection

@@ -162,14 +162,14 @@ def dictionary(path):
     return data
 
 
-def split(lines, rules=None, limit=240, accent=None):
+def split(lines, rules=None, limit=240):
     pattern = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(rules, key=len, reverse=True))) + r")(?!\w)") if rules else None
     for line in lines:
         if pattern:
             line = pattern.sub(lambda m: rules[m[0]], line)
         current = ""
         for sentence in sentenize(normalize(line)):
-            text = accent(sentence.text) if accent else sentence.text
+            text = sentence.text
             if current and len(current) + len(text) + 1 > limit:
                 yield current
                 current = ""
