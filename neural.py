@@ -1,4 +1,16 @@
 import argparse
+import logging
+import os
+import time
+
+log = logging.getLogger("audiogen")
+if not log.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s pid=%(process)d %(threadName)s %(message)s"))
+    log.addHandler(handler)
+    log.propagate = False
+log.setLevel(os.getenv("AUDIOGEN_LOG_LEVEL", "DEBUG").upper())
+
 import re
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import ExitStack
@@ -24,16 +36,17 @@ def initialize(index):
     import torch
     from qwen_tts import Qwen3TTSModel
     torch.cuda.set_device(index)
-    print(index, torch.cuda.get_device_name(index))
+    log.debug("model.load gpu=%s device=%s", index, torch.cuda.get_device_name(index))
     model = Qwen3TTSModel.from_pretrained(
         str(WEIGHTS), device_map=f"cuda:{index}", dtype=torch.bfloat16,
         attn_implementation="eager")
+    log.debug("model.ready gpu=%s", index)
 
 
 SHORT_STYLE = "Say this short Russian phrase once, at a natural conversational pace. Keep vowels brief and finish promptly."
 
 
-def render_qwen(text, speaker):
+def render_qwen(text, speaker, job=""):
     import numpy as np
     text = plain(text).strip()
     syllables = len(re.findall("[аеёиоуыэюя]", text, re.I))
@@ -46,9 +59,11 @@ def render_qwen(text, speaker):
         style = SHORT_STYLE if short else STYLE
         if attempt:
             style += " Speak briskly, without elongating the word."
+        log.debug("tts.attempt job=%s attempt=%d short=%s", job, attempt+1, short)
         audio, rate = model.generate_custom_voice(
             text=text, language="Russian", speaker=speaker, instruct=style)
         samples = audio[0]
+        log.debug("tts.output job=%s samples=%d rate=%d", job, samples.size, rate)
         if not samples.size or not np.isfinite(samples).all():
             continue
         if not short:
@@ -63,6 +78,7 @@ def render_qwen(text, speaker):
         duration = (stop - start) / rate
         if duration < .09 * syllables:
             continue
+        log.debug("tts.duration job=%s seconds=%.3f target=%.3f", job, duration, target)
         score = abs(duration - target)
         if best is None or score < best[0]:
             best = score, samples[max(0, start - rate // 16):stop + rate // 10], rate
@@ -75,16 +91,21 @@ def render_qwen(text, speaker):
 
 def synthesize(text, path, speaker):
     import soundfile as sf
-    samples, rate = render_qwen(text, speaker)
+    start = time.monotonic()
+    log.debug("tts.start path=%s voice=%s chars=%d", path, speaker, len(text))
+    samples, rate = render_qwen(text, speaker, path.name)
     temp = path.with_suffix(".tmp.wav")
     sf.write(temp, samples, rate, subtype="PCM_16")
     temp.replace(path)
+    log.debug("tts.saved path=%s duration=%.3f elapsed=%.3f", path, len(samples)/rate, time.monotonic()-start)
 
 
 def join(parts, target, gaps=None):
+    log.debug("join.start target=%s parts=%d", target, len(parts))
     temp = target.with_suffix(".tmp.wav")
     with wave.open(str(temp), "wb") as out:
         for i, path in enumerate(parts):
+            log.debug("join.part file=%s gap_ms=%d", path.name, gaps[i] if gaps else 0)
             with wave.open(str(path)) as src:
                 if i == 0:
                     out.setparams(src.getparams())
@@ -95,6 +116,7 @@ def join(parts, target, gaps=None):
                     frames = round(src.getframerate() * gaps[i] / 1000)
                     out.writeframes(bytes(frames * src.getnchannels() * src.getsampwidth()))
     temp.replace(target)
+    log.debug("join.done target=%s", target)
 
 
 def dispatch(tasks, pools, db):
@@ -110,6 +132,7 @@ def dispatch(tasks, pools, db):
             db.execute("UPDATE fragments SET status='running', attempts=?, error=NULL WHERE name=?",
                        (attempt, task[1].name))
             db.commit()
+            log.debug("dispatch.start file=%s attempt=%d", task[1].name, attempt)
             running[pool.submit(synthesize, *task)] = pool, task, attempt
         for future in wait(running, return_when=FIRST_COMPLETED).done:
             pool, task, attempt = running.pop(future)
@@ -126,6 +149,7 @@ def dispatch(tasks, pools, db):
             else:
                 status = "failed"
                 failed.append(name)
+            log.debug("dispatch.result file=%s status=%s error=%r", name, status, error)
             db.execute("UPDATE fragments SET status=?, error=? WHERE name=?",
                        (status, repr(error) if error else None, name))
             db.commit()
@@ -148,6 +172,7 @@ def run(book, speaker, output, pauses=None):
     for n, lines in enumerate(chapters(book), 1):
         target = dest / f"{n:04}.wav"
         items = list(fragments(lines, rules, pauses))
+        log.debug("normalize.done chapter=%d rows=%d", n, len(items))
         if not items:
             continue
         marker = cache / f"{n}.json"

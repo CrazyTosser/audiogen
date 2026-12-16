@@ -22,6 +22,7 @@ services:
     environment:
       HF_HUB_OFFLINE: "1"
       OMP_NUM_THREADS: "2"
+      AUDIOGEN_LOG_LEVEL: ${AUDIOGEN_LOG_LEVEL:-DEBUG}
     volumes:
       - ./models:/models:ro
       - ./books:/books:ro
@@ -41,7 +42,7 @@ services:
     build: .
     entrypoint: ["python", "-u", "studio.py"]
     ports: ["127.0.0.1:8765:8765"]
-    environment: {DATA_DIR: "/", HF_HUB_OFFLINE: "1", OMP_NUM_THREADS: "2"}
+    environment: {DATA_DIR: "/", AUDIOGEN_LOG_LEVEL: "${AUDIOGEN_LOG_LEVEL:-DEBUG}", HF_HUB_OFFLINE: "1", OMP_NUM_THREADS: "2"}
     volumes:
       - ./models:/models:ro
       - ./books:/books

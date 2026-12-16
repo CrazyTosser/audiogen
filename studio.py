@@ -2,6 +2,8 @@ import json
 import io
 import re
 import tempfile
+import zipfile
+import zlib
 import time
 from urllib.parse import unquote
 from xml.etree.ElementTree import ParseError
@@ -21,6 +23,7 @@ from queue import Queue
 from urllib.parse import urlparse
 
 import neural
+from neural import log
 from audiogen import chapters, render
 from preparation import dictionary
 from prosody import fragments, plain
@@ -49,13 +52,45 @@ def prepared(raw, rules):
     return OUT / "prepared" / sha256(raw + version + repr(rules).encode()).hexdigest()
 
 
+def unpack_fb2(raw):
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            entries = [item for item in archive.infolist()
+                       if item.filename.lower().endswith(".fb2")
+                       and not item.filename.startswith("__MACOSX/")
+                       and not item.filename.split("/")[-1].startswith("._")]
+            if len(entries) != 1:
+                raise ValueError("В архиве должен быть ровно один файл FB2.")
+            item = entries[0]
+            if item.flag_bits & 1:
+                raise ValueError("Архив с паролем не поддерживается.")
+            if not 0 < item.file_size <= MAX_BOOK:
+                raise ValueError("Распакованный FB2 должен быть непустым и не больше 64 МБ.")
+            # Never materialize paths supplied by the archive.
+            with archive.open(item) as stream:
+                book = stream.read(MAX_BOOK + 1)
+            if len(book) != item.file_size:
+                raise ValueError("Не удалось прочитать книгу целиком.")
+            log.debug("import.unpacked bytes=%d", len(book))
+            return book
+    except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError, OSError) as exc:
+        raise ValueError("Архив повреждён или использует неподдерживаемое сжатие.") from exc
+
+
 def import_book(name, raw, emit):
+    zipped = name.lower().endswith(".fb2.zip")
+    if zipped:
+        name = name[:-4]
     if (not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+[.]fb2', name, re.I)
             or name.startswith(".") or len(name.encode()) > 220
             or re.match(r"^(con|prn|aux|nul|com\d|lpt\d)\s*\.", name, re.I)):
-        raise ValueError("Выберите файл .fb2 с допустимым именем.")
+        raise ValueError("Выберите файл .fb2 или .fb2.zip с допустимым именем.")
     if not 0 < len(raw) <= MAX_BOOK:
         raise ValueError("Допустим непустой FB2 до 64 МБ.")
+    log.debug("import.start book=%s bytes=%d", name, len(raw))
+    if zipped:
+        emit(dict(stage="Распаковка FB2.ZIP"))
+        raw = unpack_fb2(raw)
     emit(dict(stage="Проверка FB2"))
     if b"<!ENTITY" in raw.replace(b"\x00", b""):
         raise ValueError("XML с объявлениями сущностей не поддерживается.")
@@ -88,6 +123,7 @@ def import_book(name, raw, emit):
     with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
         for n, lines in enumerate(sections, 1):
             rows = [dict(text=t, gap=g) for t, g in fragments(lines, rules, on_line=tick)]
+            log.debug("normalize.done book=%s chapter=%d fragments=%d", name, n, len(rows))
             if not rows:
                 raise ValueError(f"Глава {n} не содержит текста для озвучки.")
             (Path(temp) / f"{n}.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf8")
@@ -102,6 +138,7 @@ def import_book(name, raw, emit):
                 Path(tmp.name).replace(target)
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
+    log.debug("import.done book=%s chapters=%d", name, len(sections))
     return dict(name=name, titles=[lines[0][:70] for lines in sections])
 
 
@@ -113,6 +150,7 @@ def save(folder, state):
     tmp = folder / "state.tmp"
     tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf8")
     tmp.replace(folder / "state.json")
+    log.debug("state.saved id=%s version=%s", folder.name, state["version"])
 
 
 def recording(folder, i, row):
@@ -131,9 +169,13 @@ def view(folder, state):
 def normalized_rows(book, raw, rules, n):
     cached = prepared(raw, rules) / f"{n}.json"
     if cached.exists():
+        log.debug("normalize.cache_hit chapter=%d", n)
         return json.loads(cached.read_text(encoding="utf8"))
     lines = next(lines for i, lines in enumerate(chapters(book), 1) if i == n)
-    return [dict(text=t, gap=g) for t, g in fragments(lines, rules)]
+    log.debug("normalize.start chapter=%d blocks=%d", n, len(lines))
+    rows = [dict(text=t, gap=g) for t, g in fragments(lines, rules)]
+    log.debug("normalize.done chapter=%d fragments=%d", n, len(rows))
+    return rows
 
 
 def open_chapter(data):
@@ -168,22 +210,38 @@ def open_chapter(data):
         return view(folder, state)
 
 
+def live(key, i, token):
+    return batches[key]["tokens"].get(i) == token and progress[key][i] in ("queued", "running")
+
+
 def generate(folder, voice, i, row):
+    key, token = folder.name, row["_token"]
     path = recording(folder, i, row)
+    temp = folder / f".job-{token}-{i+1}.wav"
+    log.debug("worker.wait id=%s run=%d fragment=%d", key, token, i+1)
     pool = workers.get()
     try:
         with lock:
-            progress[folder.name][i] = "running"
+            if not live(key, i, token):
+                return
+            progress[key][i] = "running"
+            log.debug("job.running id=%s run=%s fragment=%d voice=%s chars=%d", key, token, i+1, voice, len(row["text"]))
             notify_queue()
+        temp.unlink(missing_ok=True)
         if WINDOWS:
-            temp = path.with_suffix(".new.wav")
-            temp.unlink(missing_ok=True)
             render([row["text"]], temp, voice, 1)
-            temp.replace(path)
         else:
-            pool.submit(neural.synthesize, row["text"], path, voice).result()
+            pool.submit(neural.synthesize, row["text"], temp, voice).result()
+        with lock:
+            if live(key, i, token):
+                temp.replace(path)
+                progress[key][i] = "done"
+            else:
+                log.debug("job.discard id=%s fragment=%d", key, i+1)
     finally:
         workers.put(pool)
+        temp.unlink(missing_ok=True)
+        temp.with_suffix(".tmp.wav").unlink(missing_ok=True)
 
 
 busy = set()
@@ -193,15 +251,49 @@ errors = {}
 background = ThreadPoolExecutor(2, thread_name_prefix="chapter")
 
 
-def tracked(folder, voice, i, row):
-    result = "failed"
+def tracked(folder, voice, i, row, token):
+    key = folder.name
+    with lock:
+        if not live(key, i, token):
+            return
+    start = time.monotonic()
     try:
-        generate(folder, voice, i, row)
-        result = "done"
+        generate(folder, voice, i, dict(row, _token=token))
+    except Exception:
+        with lock:
+            if not live(key, i, token):
+                return
+            progress[key][i] = "failed"
+        log.exception("job.failed id=%s fragment=%d", key, i+1)
+        raise
     finally:
         with lock:
-            progress[folder.name][i] = result
+            if live(key, i, token):
+                progress[key][i] = "done"
+            log.debug("job.exit id=%s run=%d fragment=%d status=%s elapsed=%.3f",
+                      key, token, i+1, progress[key][i], time.monotonic()-start)
             notify_queue()
+
+
+def cancel(key, data):
+    batch = batches.get(key)
+    if not batch or batch["version"] != data["version"]:
+        raise ValueError("Очередь уже изменилась.")
+    index = data.get("index")
+    if index is None:
+        batch["cancelled"] = True
+        targets = list(progress[key])
+    elif type(index) is int and progress[key].get(index) in ("queued", "running"):
+        targets = [index]
+    else:
+        raise ValueError("Фрагмент уже не в очереди.")
+    for i in targets:
+        if progress[key][i] in ("queued", "running"):
+            log.debug("job.cancel id=%s fragment=%d previous=%s", key, i+1, progress[key][i])
+            progress[key][i] = "cancelled"
+    log.debug("cancel.accepted id=%s scope=%s", key, "chapter" if index is None else index+1)
+    notify_queue()
+    return {"ok": True}
 
 
 def api(action, data):
@@ -216,8 +308,10 @@ def api(action, data):
         raise ValueError("Неизвестный проект")
     folder = OUT / key
     with lock:
+        if action == "cancel":
+            return cancel(key, data)
         state = load(folder)
-        if (key in busy and not pending_runs[key]) or data["version"] != state["version"]:
+        if (key in busy and (not pending_runs[key] or batches[key]["cancelled"])) or data["version"] != state["version"]:
             raise ValueError("Глава занята или изменена. Обновите страницу.")
         rows = state["rows"]
         if action in ("restore", "switch", "checkpoint"):
@@ -318,7 +412,11 @@ def api(action, data):
         busy.add(key)
         pending_runs[key] = pending_runs.get(key, 0) + 1
         batch = batches.setdefault(key, dict(book=state["book"], chapter=state["chapter"],
-                                            voice=state["voice"], version=state["version"], texts={}, audio={}))
+                                            voice=state["voice"], version=state["version"], texts={}, audio={}, tokens={}, cancelled=False))
+        for i in selected:
+            log.debug("job.queued id=%s run=%d fragment=%d", key, state["version"], i+1)
+        batch["tokens"].update(dict.fromkeys(selected, state["version"]))
+        log.debug("queue.add book=%s chapter=%d id=%s run=%d voice=%s fragments=%d", state["book"], state["chapter"], key, state["version"], state["voice"], len(selected))
         batch["audio"].update({i: paths[i].name for i in selected})
         batch["texts"].update({i: rows[i]["text"][:85] for i in selected})
         notify_queue()
@@ -333,12 +431,15 @@ def process_chapter(folder, state, selected):
     key = folder.name
     rows = state["rows"]
     try:
+        with lock:
+            selected = [i for i in selected if live(key, i, state["version"])]
         with ThreadPoolExecutor(2) as executor:
-            jobs = [executor.submit(tracked, folder, state["voice"], i, rows[i])
+            jobs = [executor.submit(tracked, folder, state["voice"], i, rows[i], state["version"])
                     for i in selected]
             for job in jobs:
                 job.result()
     except Exception as exc:
+        log.exception("chapter.failed id=%s", key)
         with lock:
             errors[key] = str(exc) or type(exc).__name__
         raise
@@ -356,9 +457,18 @@ def finish_chapter(folder):
         # Other rows may have been edited while synthesis was running.
         rows = load(folder)["rows"]
         paths = [recording(folder, i, row) for i, row in enumerate(rows)]
-        if key not in errors and all(p.exists() for p in paths):
-            neural.join(paths, folder / "chapter.wav", [r["gap"] for r in rows])
+        with lock:
+            skip = key in errors or batches[key]["cancelled"] or "cancelled" in progress[key].values()
+        if not skip and all(p.exists() for p in paths):
+            target = folder / "assembly.wav"
+            neural.join(paths, target, [r["gap"] for r in rows])
+            with lock:
+                if not batches[key]["cancelled"]:
+                    target.replace(folder / "chapter.wav")
+                target.unlink(missing_ok=True)
+        log.debug("chapter.finish id=%s compiled=%s", key, (folder / "chapter.wav").exists())
     except Exception as exc:
+        log.exception("chapter.failed id=%s", key)
         with lock:
             errors[key] = str(exc) or type(exc).__name__
         raise
@@ -386,7 +496,9 @@ def notify_queue():
 
 def snapshot():
     with lock:
-        return {key: dict(batch, jobs=progress[key].copy()) for key, batch in batches.items()}
+        return {key: dict(book=b["book"], chapter=b["chapter"], voice=b["voice"], version=b["version"],
+                          cancelled=b["cancelled"], texts=b["texts"].copy(), audio=b["audio"].copy(),
+                          jobs=progress[key].copy()) for key, b in batches.items()}
 
 
 class Handler(BaseHTTPRequestHandler):
