@@ -1,0 +1,100 @@
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+import neural
+
+
+class Pipeline(unittest.TestCase):
+    def test_resume_and_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "revision.txt").write_text("test")
+            book = root / "test.fb2"
+            book.write_text("<FictionBook><body><p>" + "abcd. " * 60 + "</p></body></FictionBook>")
+            with patch.object(neural, "WEIGHTS", root), patch.object(neural, "ProcessPoolExecutor", side_effect=RuntimeError):
+                with self.assertRaises(RuntimeError):
+                    neural.run(book, "Ryan", root)
+                cache = next(root.glob("*/parts"))
+                for i in [1, 0]:
+                    with wave.open(str(cache / f"1-{i}.wav"), "wb") as w:
+                        w.setparams((1, 2, 24000, 0, "NONE", ""))
+                        w.writeframes(bytes([i, 0]))
+                neural.run(book, "Ryan", root)
+                neural.run(book, "Ryan", root)
+                with wave.open(str(cache.parent / "0001.wav")) as w:
+                    self.assertEqual(w.getnframes(), 5282)
+                    self.assertEqual(w.readframes(5282), bytes(5281 * 2) + bytes([1, 0]))
+                neural.run(book, "Ryan", root, pauses={"sentence": 0})
+                with wave.open(str(cache.parent / "0001.wav")) as w:
+                    self.assertEqual(w.getnframes(), 2)
+                    self.assertEqual(w.readframes(2), bytes([0, 0, 1, 0]))
+
+    def test_normalize(self):
+        from preparation import normalize
+        self.assertEqual(normalize("№ 42, т. е. 21 км и 12%..."),
+                         "номер сорок два, то есть двадцать один километр и двенадцать процентов…")
+        self.assertEqual(normalize("01.02.2020 10:30 3,14 5-й"),
+                         "первого февраля две тысячи двадцатого года десять часов тридцать минут три целых четырнадцать сотых пятый")
+        self.assertEqual(normalize("2002 кг"), "две тысячи два килограмма")
+
+    def test_retry(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import sqlite3
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE fragments(name, status, attempts, error)")
+        db.execute("INSERT INTO fragments VALUES ('a.wav','pending',0,NULL)")
+        with ThreadPoolExecutor(1) as pool, patch.object(neural, "synthesize", side_effect=[ValueError(), None]):
+            neural.dispatch([("тест", Path("a.wav"), "Ryan")], [pool], db)
+        self.assertEqual(db.execute("SELECT status, attempts, error FROM fragments").fetchone(), ("done", 2, None))
+
+    def test_book(self):
+        from preparation import normalize, split
+        for source, expected in [
+            ("Глава XIV", "Глава четырнадцатая"),
+            ("до 5 км", "до пяти километров"),
+            ("2 книги", "две книги"),
+            ("елка и все", "ёлка и все"),
+            ("1,5 км", "одна целая пять десятых километра"),
+            ("12 кг", "двенадцать килограммов"),
+            ("31.02.2024", "31.02.2024"),
+        ]:
+            self.assertEqual(normalize(source), expected)
+        self.assertEqual(list(split(["— Где он?", "— В замке."], {"замке":"за́мке"})),
+                         ["— Где он?", "— В за́мке."])
+        source = "А. С. Пушкин писал, что " + "день был ясный, " * 25 + "и вышло солнце."
+        parts = list(split([source]))
+        self.assertEqual(" ".join(parts), source)
+        self.assertTrue(all(len(part) <= 240 for part in parts))
+        self.assertTrue(parts[0].endswith(","))
+
+    def test_more_forms(self):
+        from preparation import normalize
+        for source, expected in [
+            ("5 мая 1945 года", "пятого мая тысяча девятьсот сорок пятого года"),
+            ("5–7 км", "от пяти до семи километров"),
+            ("В XIX веке", "В девятнадцатом веке"),
+            ("10 м²", "десять квадратных метров"),
+            ("2 руб.", "два рубля."),
+        ]:
+            self.assertEqual(normalize(source), expected)
+
+    def test_context_projection(self):
+        from prosody import stress
+        with patch("prosody.engine") as model:
+            model.return_value.process_all.side_effect = [
+                "Ст+арый з+амок.", "Дверн+ой зам+ок.", "зам+ок", "лишнее слово"]
+            self.assertEqual(stress("Старый замок."), "Ста́рый за́мок.")
+            self.assertEqual(stress("Дверной замок."), "Дверно́й замо́к.")
+            self.assertEqual(stress("за́мок"), "за́мок")
+            self.assertEqual(stress("текст"), "текст")
+
+    def test_pauses(self):
+        from audiogen import Title
+        from prosody import fragments
+        lines = [Title("Утро"), "Светало.", "Снег.", "— Кто там?", "— Я."]
+        self.assertEqual([ms for _, ms in fragments(lines, {}, False)], [850,450,280,280,0])
+        self.assertEqual(list(fragments(["лес шумел, " * 30], {}, False))[0][1], 100)
