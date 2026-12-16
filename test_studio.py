@@ -275,3 +275,93 @@ print(json.dumps(studio.api('restore',state)))"""
             self.assertTrue(restored["saved"])
             with self.assertRaises(ValueError):
                 switch(saved, "reset")
+
+    def test_cancel_queued_and_chapter(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Event
+        for whole in (False, True):
+            barrier, release = Barrier(3, timeout=5), Event()
+
+            def fake(lines, path, voice, rate):
+                barrier.wait()
+                release.wait(5)
+                with wave.open(str(path), "wb") as out:
+                    out.setparams((1, 2, 24000, 0, "NONE", ""))
+                    out.writeframes(bytes([1, 0]))
+
+            with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)), patch.object(studio, "WINDOWS", True), patch.object(studio, "render", side_effect=fake) as render:
+                args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+                data = studio.open_chapter(args)
+                folder = Path(root) / data["id"]
+                state = studio.load(folder)
+                state["rows"].append(dict(text="Третий", gap=0))
+                studio.save(folder, state)
+                with ThreadPoolExecutor(2) as pool, patch.object(studio, "background", pool):
+                    active = studio.api("enqueue", data)
+                    try:
+                        barrier.wait()
+                        with self.assertRaises(ValueError):
+                            studio.api("cancel", data)
+                        studio.api("cancel", active if whole else dict(active, index=2))
+                        jobs = studio.snapshot()[data["id"]]["jobs"]
+                        self.assertEqual(jobs[2], "cancelled")
+                        self.assertEqual(jobs[0], "cancelled" if whole else "running")
+                    finally:
+                        release.set()
+                finished = studio.open_chapter(args)
+                self.assertEqual(render.call_count, 2)
+                self.assertFalse(finished["compiled"])
+                self.assertFalse(finished["active"])
+                self.assertEqual(sum(bool(r["audio"]) for r in finished["rows"]), 0 if whole else 2)
+
+    def test_cancel_preserves_previous_take(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        started, release = Event(), Event()
+
+        def fake(lines, path, voice, rate):
+            started.set()
+            release.wait(5)
+            path.write_bytes(b"discard")
+
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)), patch.object(studio, "WINDOWS", True), patch.object(studio, "render", fake):
+            data = studio.open_chapter(dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1))
+            folder = Path(root) / data["id"]
+            original = studio.recording(folder, 0, data["rows"][0])
+            original.write_bytes(b"original")
+            with ThreadPoolExecutor(2) as pool, patch.object(studio, "background", pool):
+                active = studio.api("enqueue", dict(data, index=0))
+                try:
+                    self.assertTrue(started.wait(2))
+                    studio.api("cancel", dict(active, index=0))
+                finally:
+                    release.set()
+            self.assertEqual(original.read_bytes(), b"original")
+            self.assertFalse(list(folder.glob(".job-*")))
+
+    def test_zip_import(self):
+        import io
+        import zipfile
+        raw = Path("demo.fb2").read_bytes()
+        def archive(*names):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                for name in names:
+                    z.writestr(name, raw)
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "ROOT", Path(root)), patch.object(studio, "OUT", Path(root)/"output"):
+            events = []
+            packed = archive("папка/роман.FB2", "cover.jpg")
+            result = studio.import_book("Книга.FB2.ZIP", packed, events.append)
+            self.assertEqual(result["titles"], ["Утро", "Письмо"])
+            self.assertEqual(events[0]["stage"], "Распаковка FB2.ZIP")
+            self.assertEqual(studio.books()["Книга.fb2"].read_bytes(), raw)
+            self.assertEqual(len(list((Path(root)/"books").iterdir())), 1)
+            for invalid in [b"bad zip", archive("cover.jpg"), archive("a.fb2", "b.fb2")]:
+                with self.assertRaises(ValueError):
+                    studio.import_book("bad.fb2.zip", invalid, events.append)
+            with self.assertRaises(ValueError):
+                studio.import_book("Книга.fb2.zip", packed, events.append)
+            with patch.object(studio, "MAX_BOOK", len(raw)-1), self.assertRaises(ValueError):
+                studio.unpack_fb2(packed)

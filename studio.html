@@ -33,14 +33,19 @@ dialog::backdrop{background:#10292277}
 dialog h2{margin:0 0 10px}dialog p{line-height:1.55}
 dialog form{display:grid;gap:9px}
 #save{background:#e2f1e4}
+#jobs .jobrow{display:flex;align-items:center;border-bottom:1px solid #e6ebe4}
+#jobs .jobrow button:first-child{min-width:0;flex:1}
+#jobs .jobrow .remove,#jobs .stop,.cancel{width:auto;color:#a13931;font-size:13px;border:1px solid #edcec8;border-radius:8px;padding:8px 10px;margin-right:10px}
+#jobs .stop{margin:10px;overflow-wrap:anywhere}
+#jobs .remove:hover,#jobs .stop:hover,.cancel:hover{background:#ffefeb}
 </style>
 <header><b>AudioGen</b><span> / Студия озвучки</span><details id="queue"><summary>Очередь <span id="count">…</span></summary>
 <div id="panel"><div id="summary" role="status">Подключение…</div><div id="jobs"></div></div></details></header>
-<main id="main"><nav><label>Книга<select id="book"></select></label><label>Глава<select id="chapter"></select></label><label>Голос<select id="voice"></select></label><button id="add" class="primary">＋ Добавить FB2</button><input id="file" type="file" accept=".fb2" hidden></nav>
+<main id="main"><nav><label>Книга<select id="book"></select></label><label>Глава<select id="chapter"></select></label><label>Голос<select id="voice"></select></label><button id="add" class="primary">＋ Добавить FB2 / ZIP</button><input id="file" type="file" accept=".fb2,.fb2.zip,.zip" hidden></nav>
 <section id="import" hidden aria-live="polite"><div class="line"><strong id="phase" class="push"></strong><span id="counts"></span></div><progress id="bar" aria-label="Обработка книги"></progress></section>
 <h1 id="heading">Подготовка текста…</h1><div class="line"><small id="stats" class="push"></small><a id="download" hidden download="chapter.wav">Скачать WAV ↓</a></div>
 <div id="list"></div></main>
-<footer><span id="msg" role="status"></span><button id="merge" hidden>Объединить</button><button id="restore" hidden>Восстановить</button><button id="save">Сохранить главу</button><button class="primary" id="build">Собрать главу</button></footer>
+<footer><span id="msg" role="status"></span><button class="cancel" id="stopChapter" hidden>Отменить главу</button><button id="merge" hidden>Объединить</button><button id="restore" hidden>Восстановить</button><button id="save">Сохранить главу</button><button class="primary" id="build">Собрать главу</button></footer>
 <dialog id="switchVoice" aria-labelledby="question">
 <h2 id="question">Сохранить правки при смене голоса?</h2>
 <p id="destination"></p>
@@ -51,7 +56,7 @@ dialog form{display:grid;gap:9px}
 <button value="reset">Сбросить до нормализованного текста</button>
 <button value="cancel">Отмена</button>
 </form></dialog>
-<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения"><span class="num"></span><small class="push"></small></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="gen"></button></div></article></template>
+<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения"><span class="num"></span><small class="push"></small></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="cancel" hidden>Отменить</button><button class="gen"></button></div></article></template>
 <script>
 const $=id=>document.getElementById(id), book=$('book'), chapter=$('chapter'), voice=$('voice')
 let state, dirty=false, busy=false, selection
@@ -94,6 +99,7 @@ function draw(s){
    if(clean!==t.value)t.value=clean
    dirty=true;$('download').hidden=true;status('Есть несохранённые правки');refresh()}
   btn.onclick=()=>generate(i)
+  q(".cancel").onclick=()=>cancelJob(state.id,i)
   $('list').append(el)
  })
  updateMerge()
@@ -104,6 +110,8 @@ function draw(s){
  applyLocks(s.jobs||{})
 }
 function applyLocks(jobs){
+ const stopping=batches?.[state.id]?.cancelled
+ $('stopChapter').hidden=!state.active||stopping
  let locked=0
  Array.from($('list').children).forEach((el,i)=>{
   const taken=['queued','running'].includes(jobs[i])
@@ -111,7 +119,8 @@ function applyLocks(jobs){
   el.querySelector('.pick').disabled=state.active
   el.querySelector('textarea').disabled=taken
   el.querySelector('input[type=number]').disabled=taken||i===state.rows.length-1
-  el.querySelector('.gen').disabled=taken
+  el.querySelector('.gen').disabled=taken||!!stopping
+  el.querySelector('.cancel').hidden=!taken
  })
  $('save').disabled=locked===state.rows.length
  $('build').disabled=state.active
@@ -143,7 +152,7 @@ async function save(merge,checkpoint=false){
 async function open(){draw(await api('open',{book:book.value,chapter:+chapter.value,voice:voice.value}))}
 function displayJobs(jobs){
  applyLocks(jobs)
- const labels={queued:'В очереди',running:'Озвучивается',done:'Готово',failed:'Ошибка'}
+ const labels={queued:'В очереди',running:'Озвучивается',done:'Готово',failed:'Ошибка',cancelled:'Отменено'}
  const active=[]
  let queued=0,done=0,failed=0
  for(const [key,job] of Object.entries(jobs)){
@@ -165,7 +174,9 @@ function displayJobs(jobs){
    card.querySelector('small').textContent=labels[job]
   }
  }
- const total=Object.keys(jobs).length
+ const cancelled=Object.values(jobs).filter(x=>x==='cancelled').length
+ if(batches[state.id].cancelled){status('Отмена главы · Ожидание завершения активных вызовов');return}
+ const total=Object.keys(jobs).length-cancelled
  const live=active.length?'Озвучивается '+active.join(', '):queued?'Ожидание':'Сборка WAV'
  status(live+' · В очереди '+queued+' · Готово '+done+'/'+total+(failed?' · Ошибок '+failed:''),failed>0)
 }
@@ -206,7 +217,7 @@ async function syncChapter(){
   }
   draw(updated)
   if(updated.active&&batches?.[updated.id])displayJobs(batches[updated.id].jobs)
-  else if(!updated.active)status(updated.error||'Озвучка завершена',!!updated.error)
+  else if(!updated.active)status(updated.error||(Object.values(snapshot.jobs||{}).includes('cancelled')?'Отмена выполнена':'Озвучка завершена'),!!updated.error)
  }catch(e){status(e.message,true)}
  finally{
   refreshing=false
@@ -227,22 +238,40 @@ function jump(batch,index){
   $('list').children[index]?.scrollIntoView({block:'center'})
  })
 }
+async function cancelJob(id,index){
+ const batch=batches?.[id]
+ if(!batch)return status('Задание уже завершено или нет связи с очередью',true)
+ if(index===undefined&&!confirm('Отменить озвучку главы '+batch.chapter+' · '+batch.book+' ('+batch.voice+')? Готовые фрагменты сохранятся.'))return
+ try{
+  await api('cancel',{id,version:batch.version,index})
+  status(index===undefined?'Запрошена отмена главы':'Фрагмент № '+(index+1)+' снят с озвучки')
+ }catch(e){status(e.message,true)}
+}
+$('stopChapter').onclick=()=>cancelJob(state.id)
 function renderQueue(){
  const items=[]
  let running=0
- for(const batch of Object.values(batches)){
+ for(const [id,batch] of Object.entries(batches)){
   for(const [index,job] of Object.entries(batch.jobs)){
    if(job==='running')running++
-   if(job==='running'||job==='queued')items.push({batch,index,job})
+   if(job==='running'||job==='queued')items.push({id,batch,index,job})
   }
  }
  $('count').textContent=items.length
  $('summary').textContent=items.length?'Озвучивается '+running+' · Ожидают '+(items.length-running):
-  Object.keys(batches).length?'Сборка главы…':'Очередь пуста'
+  Object.values(batches).some(b=>b.cancelled)?'Завершение отмены…':Object.keys(batches).length?'Сборка главы…':'Очередь пуста'
  if(!$('queue').open)return
  const list=$('jobs'), pos=list.scrollTop, content=document.createDocumentFragment()
  items.sort((a,b)=>Number(b.job==='running')-Number(a.job==='running'))
- for(const {batch,index,job} of items){
+ for(const [id,batch] of Object.entries(batches)){
+  if(batch.cancelled)continue
+  const stop=document.createElement('button')
+  stop.className='stop'
+  stop.textContent='Отменить главу '+batch.chapter+' · '+batch.book+' · '+batch.voice
+  stop.onclick=()=>cancelJob(id)
+  content.append(stop)
+ }
+ for(const {id,batch,index,job} of items){
   const button=document.createElement('button')
   button.dataset.job=job
   button.onclick=()=>jump(batch,index)
@@ -250,7 +279,11 @@ function renderQueue(){
   title.textContent=(job==='running'?'Озвучивается':'В очереди')+' · № '+(+index+1)
   meta.textContent=batch.book+' · Глава '+batch.chapter+' · '+batch.voice
   text.textContent=batch.texts[index]
-  button.append(title,meta,text);content.append(button)
+  const row=document.createElement('div'),remove=document.createElement('button')
+  row.className='jobrow';remove.className='remove'
+  remove.textContent=job==='running'?'Отменить':'Снять'
+  remove.onclick=()=>cancelJob(id,+index)
+  button.append(title,meta,text);row.append(button,remove);content.append(row)
  }
  list.replaceChildren(content);list.scrollTop=pos
 }
@@ -277,8 +310,8 @@ $('file').onchange=()=>{
  $('file').value=''
  if(!file)return
  task('Добавление книги…',async()=>{
-  if(!file.name.toLowerCase().endsWith('.fb2')||!file.size||file.size>64*1024*1024)
-   throw Error('Выберите непустой FB2 до 64 МБ')
+  if(!/\.fb2(?:\.zip)?$/i.test(file.name)||!file.size||file.size>64*1024*1024)
+   throw Error('Выберите непустой .fb2 или .fb2.zip до 64 МБ')
   await save()
   scrollTo(0,0)
   const bar=$('bar'),panel=$('import')
