@@ -92,3 +92,29 @@ class Pipeline(unittest.TestCase):
         lines = [Title("Утро"), "Светало.", "Снег.", "— Кто там?", "— Я."]
         self.assertEqual([ms for _, ms in fragments(lines, {})], [850,450,280,280,0])
         self.assertEqual(list(fragments(["лес шумел, " * 30], {}))[0][1], 100)
+
+    def test_short_heading(self):
+        import numpy as np
+        rate = 24000
+
+        def take(seconds):
+            speech = np.sin(np.arange(int(rate * seconds)) * .05)
+            return [np.pad(speech, rate)], rate
+
+        with patch.object(neural, "model", create=True) as model:
+            synth = model.generate_custom_voice
+            synth.side_effect = [take(2.4), take(.62)]
+            samples, sr = neural.render_qwen("Утро", "Ryan")
+            self.assertEqual(synth.call_count, 2)
+            self.assertEqual(synth.call_args.kwargs["text"], "Утро.")
+            self.assertTrue(.62 <= len(samples) / sr < .85)
+            synth.reset_mock()
+            synth.side_effect = [take(1.7)]
+            samples, sr = neural.render_qwen("Город ещё спал.", "Ryan")
+            self.assertEqual(synth.call_count, 1)
+            self.assertEqual(synth.call_args.kwargs["instruct"], neural.STYLE)
+            self.assertEqual(len(samples), int(3.7 * rate))
+            synth.side_effect = [take(1.8), take(1.2), take(2.1)]
+            samples, sr = neural.render_qwen("Утро!", "Ryan")
+            self.assertEqual(synth.call_args.kwargs["text"], "Утро!")
+            self.assertTrue(1.2 <= len(samples) / sr < 1.4)

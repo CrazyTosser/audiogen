@@ -12,14 +12,17 @@ article[data-job=running]{border-color:#168169;background:#f3fff9}
 #import{margin-top:20px;padding:18px;border:1px solid #b8d7ca;background:#edf8f1;border-radius:12px}
 #import progress{width:100%;height:13px;accent-color:#17604d;margin-top:12px}
 #add{align-self:end}#phase{overflow-wrap:anywhere}
+.pick{width:18px;height:18px;accent-color:#17604d;cursor:pointer}
+article:has(.pick:checked){background:#effaf4;border-color:#168169}
+#merge{border-color:#168169}
 </style>
 <header><b>AudioGen</b><span> / Студия озвучки</span></header>
 <main id="main"><nav><label>Книга<select id="book"></select></label><label>Глава<select id="chapter"></select></label><label>Голос<select id="voice"></select></label><button id="add" class="primary">＋ Добавить FB2</button><input id="file" type="file" accept=".fb2" hidden></nav>
 <section id="import" hidden aria-live="polite"><div class="line"><strong id="phase" class="push"></strong><span id="counts"></span></div><progress id="bar" aria-label="Обработка книги"></progress></section>
 <h1 id="heading">Подготовка текста…</h1><div class="line"><small id="stats" class="push"></small><a id="download" hidden download="chapter.wav">Скачать WAV ↓</a></div>
 <div id="list"></div></main>
-<footer><span id="msg" role="status"></span><button id="save">Сохранить</button><button class="primary" id="build">Собрать главу</button></footer>
-<template id="card"><article><div class="line"><span class="num"></span><small class="push"></small></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="gen"></button></div></article></template>
+<footer><span id="msg" role="status"></span><button id="merge" hidden>Объединить</button><button id="save">Сохранить</button><button class="primary" id="build">Собрать главу</button></footer>
+<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения"><span class="num"></span><small class="push"></small></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="gen"></button></div></article></template>
 <script>
 const $=id=>document.getElementById(id), book=$('book'), chapter=$('chapter'), voice=$('voice')
 let state, dirty=false, busy=false, selection
@@ -44,7 +47,9 @@ function draw(s){
  $('list').replaceChildren()
  s.rows.forEach((r,i)=>{
   const el=$('card').content.firstElementChild.cloneNode(true), q=x=>el.querySelector(x)
-  const t=q('textarea'),g=q('input'),a=q('audio'),btn=q('.gen')
+  const t=q('textarea'),g=q('input[type=number]'),a=q('audio'),btn=q('.gen')
+  q('.pick').setAttribute('aria-label','Выбрать фрагмент '+(i+1)+' для объединения')
+  q('.pick').onchange=updateMerge
   q('.num').textContent='№ '+String(i+1).padStart(3,'0')
   t.value=r.text;t.setAttribute('aria-label','Текст фрагмента '+(i+1));g.value=r.gap;g.disabled=i===s.rows.length-1
   if(r.audio)a.src='/'+s.id+'/'+r.audio+'?v='+s.version
@@ -62,6 +67,7 @@ function draw(s){
   btn.onclick=()=>generate(i)
   $('list').append(el)
  })
+ updateMerge()
  selection=[book.value,chapter.value,voice.value]
  $('save').disabled=$('build').disabled=s.active
  if(s.active){
@@ -70,10 +76,25 @@ function draw(s){
   setTimeout(()=>watchChapter(s),100)
  }
 }
-async function save(){
- if(!dirty)return
- const rows=Array.from(document.querySelectorAll('article'),el=>({text:el.querySelector('textarea').value,gap:el.querySelector('input').valueAsNumber}))
- draw(await api('save',{id:state.id,version:state.version,rows}))
+function chosen(){
+ return Array.from(document.querySelectorAll('.pick')).flatMap((box,i)=>box.checked?[i]:[])
+}
+function updateMerge(){
+ const ids=chosen(), button=$('merge')
+ button.hidden=!ids.length
+ button.disabled=ids.length<2||ids.at(-1)-ids[0]+1!==ids.length
+ button.textContent=button.disabled?'Выберите соседние фрагменты':'Объединить ('+ids.length+')'
+}
+$('merge').onclick=()=>task('Объединение…',async()=>{
+ const ids=chosen()
+ await save(ids)
+ const editor=$('list').children[ids[0]].querySelector('textarea')
+ editor.focus();editor.scrollIntoView({block:'center'})
+})
+async function save(merge){
+ if(!dirty&&!merge)return
+ const rows=Array.from(document.querySelectorAll('article'),el=>({text:el.querySelector('textarea').value,gap:el.querySelector('input[type=number]').valueAsNumber}))
+ draw(await api('save',{id:state.id,version:state.version,rows,merge}))
 }
 async function open(){draw(await api('open',{book:book.value,chapter:+chapter.value,voice:voice.value}))}
 function displayJobs(jobs){
