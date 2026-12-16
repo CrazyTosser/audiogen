@@ -44,7 +44,7 @@ services:
     environment: {DATA_DIR: "/", HF_HUB_OFFLINE: "1", OMP_NUM_THREADS: "2"}
     volumes:
       - ./models:/models:ro
-      - ./books:/books:ro
+      - ./books:/books
       - ./output:/output
       - ./demo.fb2:/app/demo.fb2:ro
     deploy:

@@ -1,4 +1,10 @@
 import json
+import io
+import re
+import tempfile
+import time
+from urllib.parse import unquote
+from xml.etree.ElementTree import ParseError
 import os
 import shutil
 import threading
@@ -13,7 +19,7 @@ from urllib.parse import urlparse
 import neural
 from audiogen import chapters, render
 from preparation import dictionary
-from prosody import fragments
+from prosody import fragments, plain
 
 ROOT = Path(os.getenv("DATA_DIR", "."))
 OUT = ROOT / "output" / "studio"
@@ -28,6 +34,71 @@ for gpu in range(2):
 
 def books():
     return {p.name: p for p in [Path("demo.fb2"), *sorted((ROOT / "books").glob("*.fb2"))] if p.is_file()}
+
+
+MAX_BOOK = 64 * 1024 * 1024
+
+
+def prepared(raw, rules):
+    version = b"".join(Path(__file__).with_name(f).read_bytes()
+                       for f in ("audiogen.py", "preparation.py", "prosody.py"))
+    return OUT / "prepared" / sha256(raw + version + repr(rules).encode()).hexdigest()
+
+
+def import_book(name, raw, emit):
+    if (not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+[.]fb2', name, re.I)
+            or name.startswith(".") or len(name.encode()) > 220
+            or re.match(r"^(con|prn|aux|nul|com\d|lpt\d)\s*\.", name, re.I)):
+        raise ValueError("Выберите файл .fb2 с допустимым именем.")
+    if not 0 < len(raw) <= MAX_BOOK:
+        raise ValueError("Допустим непустой FB2 до 64 МБ.")
+    emit(dict(stage="Проверка FB2"))
+    if b"<!ENTITY" in raw.replace(b"\x00", b""):
+        raise ValueError("XML с объявлениями сущностей не поддерживается.")
+    try:
+        sections = list(chapters(io.BytesIO(raw)))
+    except (ParseError, LookupError) as exc:
+        raise ValueError("Не удалось прочитать XML книги.") from exc
+    if not sections:
+        raise ValueError("В книге нет текста.")
+    library = ROOT / "books"
+    library.mkdir(parents=True, exist_ok=True)
+    name = name[:-4] + ".fb2"
+    target = library / name
+    def check_name():
+        if target.exists() or name.casefold() in {b.casefold() for b in books()}:
+            raise ValueError("Книга с таким именем уже есть. Выберите её в списке или переименуйте файл.")
+    check_name()
+    rules = dictionary(target.with_suffix(".json"))
+    cache = prepared(raw, rules)
+    total = sum(map(len, sections))
+    done = 0
+    last = 0
+    def tick():
+        nonlocal done, last
+        done += 1
+        if done == total or time.monotonic() - last >= .15:
+            emit(dict(stage="Нормализация", chapter=n, chapters=len(sections), done=done, total=total))
+            last = time.monotonic()
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
+        for n, lines in enumerate(sections, 1):
+            rows = [dict(text=t, gap=g) for t, g in fragments(lines, rules, on_line=tick)]
+            if not rows:
+                raise ValueError(f"Глава {n} не содержит текста для озвучки.")
+            (Path(temp) / f"{n}.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf8")
+        with lock:
+            check_name()
+            cache.mkdir(exist_ok=True)
+            for part in Path(temp).iterdir():
+                part.replace(cache / part.name)
+            with tempfile.NamedTemporaryFile(dir=library, delete=False) as tmp:
+                tmp.write(raw)
+            try:
+                Path(tmp.name).replace(target)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+    return dict(name=name, titles=[lines[0][:70] for lines in sections])
 
 
 def load(folder):
@@ -47,7 +118,8 @@ def recording(folder, i, row):
 def view(folder, state):
     rows = [dict(row, audio=path.name if path.exists() else None)
             for i, row in enumerate(state["rows"]) for path in [recording(folder, i, row)]]
-    return dict(state, rows=rows, id=folder.name, compiled=(folder / "chapter.wav").exists())
+    return dict(state, rows=rows, id=folder.name, active=folder.name in busy,
+                error=errors.get(folder.name), compiled=(folder / "chapter.wav").exists())
 
 
 def open_chapter(data):
@@ -57,24 +129,39 @@ def open_chapter(data):
     if voice not in VOICES or type(n) != int or n < 1:
         raise ValueError("Неверная глава или голос")
     rules = dictionary(book.with_suffix(".json"))
-    key = sha256(book.read_bytes() + repr((voice, n, rules)).encode()).hexdigest()[:24]
+    raw = book.read_bytes()
+    key = sha256(raw + repr((voice, n, rules)).encode()).hexdigest()[:24]
     folder = OUT / key
     with lock:
         if not (folder / "state.json").exists():
-            lines = next(lines for i, lines in enumerate(chapters(book), 1) if i == n)
-            auto = (ROOT / "models/ruaccent").is_dir() and not WINDOWS
-            rows = [dict(text=t, gap=g) for t, g in fragments(lines, rules, auto)]
+            cached = prepared(raw, rules) / f"{n}.json"
+            if cached.exists():
+                rows = json.loads(cached.read_text(encoding="utf8"))
+            else:
+                lines = next(lines for i, lines in enumerate(chapters(book), 1) if i == n)
+                rows = [dict(text=t, gap=g) for t, g in fragments(lines, rules)]
             if not rows:
                 raise ValueError("Пустая глава")
             folder.mkdir(parents=True, exist_ok=True)
-            save(folder, dict(rows=rows, voice=voice, version=0, auto=auto))
-        return view(folder, load(folder))
+            save(folder, dict(rows=rows, voice=voice, version=0))
+        state = load(folder)
+        if "auto" in state:
+            state.pop("auto")
+            for row in state["rows"]:
+                if row["text"] != plain(row["text"]):
+                    row["text"] = plain(row["text"])
+                    (folder / "chapter.wav").unlink(missing_ok=True)
+            state["version"] += 1
+            save(folder, state)
+        return view(folder, state)
 
 
 def generate(folder, voice, i, row):
     path = recording(folder, i, row)
     pool = workers.get()
     try:
+        with lock:
+            progress[folder.name][i] = "running"
         if WINDOWS:
             temp = path.with_suffix(".new.wav")
             temp.unlink(missing_ok=True)
@@ -87,6 +174,19 @@ def generate(folder, voice, i, row):
 
 
 busy = set()
+progress = {}
+errors = {}
+background = ThreadPoolExecutor(2, thread_name_prefix="chapter")
+
+
+def tracked(folder, voice, i, row):
+    result = "failed"
+    try:
+        generate(folder, voice, i, row)
+        result = "done"
+    finally:
+        with lock:
+            progress[folder.name][i] = result
 
 
 def api(action, data):
@@ -101,39 +201,59 @@ def api(action, data):
         raise ValueError("Неизвестный проект")
     folder = OUT / key
     with lock:
+        if action == "progress":
+            return dict(active=key in busy, jobs=progress.get(key, {}).copy())
         state = load(folder)
         if key in busy or data["version"] != state["version"]:
             raise ValueError("Глава занята или изменена. Обновите страницу.")
         rows = state["rows"]
         if action == "save":
             new = data["rows"]
-            if len(new) != len(rows) or not all(isinstance(r["text"], str) and r["text"].strip()
+            if len(new) != len(rows) or not all(isinstance(r["text"], str) and plain(r["text"]).strip()
                     and len(r["text"]) <= 240 and type(r["gap"]) == int and 0 <= r["gap"] <= 10000 for r in new):
                 raise ValueError("Введите от 1 до 240 символов и паузу от 0 до 10000 мс.")
             new[-1]["gap"] = 0
-            state["rows"] = [dict(text=r["text"], gap=r["gap"]) for r in new]
-        elif action != "generate":
+            state["rows"] = [dict(text=plain(r["text"]), gap=r["gap"]) for r in new]
+        elif action not in ("generate", "enqueue"):
             raise ValueError("Неизвестное действие")
+        errors.pop(key, None)
         (folder / "chapter.wav").unlink(missing_ok=True)
         state["version"] += 1
         save(folder, state)
         if action == "save":
             return view(folder, state)
-        busy.add(key)
-    try:
         index = data.get("index")
         paths = [recording(folder, i, row) for i, row in enumerate(rows)]
+        selected = [i for i, path in enumerate(paths)
+                    if i == index or (index is None and not path.exists())]
+        progress[key] = dict.fromkeys(selected, "queued")
+        busy.add(key)
+        if action == "enqueue":
+            background.submit(process_chapter, folder, state, selected, paths)
+            return view(folder, state)
+    process_chapter(folder, state, selected, paths)
+    return view(folder, state)
+
+
+def process_chapter(folder, state, selected, paths):
+    key = folder.name
+    rows = state["rows"]
+    try:
         with ThreadPoolExecutor(2) as executor:
-            jobs = [executor.submit(generate, folder, state["voice"], i, row)
-                    for i, row in enumerate(rows) if i == index or (index is None and not paths[i].exists())]
+            jobs = [executor.submit(tracked, folder, state["voice"], i, rows[i])
+                    for i in selected]
             for job in jobs:
                 job.result()
         if all(p.exists() for p in paths):
             neural.join(paths, folder / "chapter.wav", [r["gap"] for r in rows])
-        return view(folder, state)
+    except Exception as exc:
+        with lock:
+            errors[key] = str(exc) or type(exc).__name__
+        raise
     finally:
         with lock:
             busy.remove(key)
+            progress.pop(key, None)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -149,7 +269,6 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/":
             return self.send(Path("studio.html").read_bytes(), "text/html; charset=utf-8")
-        import re
         if re.fullmatch(r"/[a-f0-9]{24}/(chapter|[0-9]+-[a-f0-9]{20})[.]wav", path):
             file = OUT / path[1:]
             if file.is_file():
@@ -163,7 +282,29 @@ class Handler(BaseHTTPRequestHandler):
                 return
         self.send_error(404)
 
+    def upload(self):
+        size = int(self.headers.get("Content-Length", 0))
+        if self.headers.get("Content-Type") != "application/octet-stream" or not 0 < size <= MAX_BOOK:
+            return self.send_error(413)
+        raw = self.rfile.read(size)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        def emit(event):
+            self.wfile.write((json.dumps(event) + "\n").encode())
+            self.wfile.flush()
+
+        try:
+            result = import_book(unquote(self.headers.get("X-Book-Name", "")), raw, emit)
+            emit(dict(result=result))
+        except Exception as exc:
+            emit(dict(error=str(exc) or type(exc).__name__))
+
     def do_POST(self):
+        if self.path == "/upload":
+            return self.upload()
         if self.headers.get("Content-Type") != "application/json" or int(self.headers.get("Content-Length", 0)) > 8000000:
             return self.send_error(400)
         try:

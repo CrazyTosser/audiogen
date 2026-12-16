@@ -18,8 +18,9 @@ class Editor(unittest.TestCase):
             data = studio.api('generate', data)
             self.assertEqual(gen.call_count, 2)
             sibling = data['rows'][1]['audio']
-            data['rows'][0].update(text='У́тро', gap=500)
+            data['rows'][0].update(text='Ра́ннее утро', gap=500)
             data = studio.api('save', data)
+            self.assertEqual(data['rows'][0]['text'], 'Раннее утро')
             self.assertIsNone(data['rows'][0]['audio'])
             self.assertFalse(data['compiled'])
             self.assertEqual(data['rows'][1]['audio'], sibling)
@@ -31,3 +32,119 @@ class Editor(unittest.TestCase):
             self.assertEqual(gen.call_count, 3)
             with wave.open(str(Path(root)/data['id']/'chapter.wav')) as wav:
                 self.assertEqual(wav.getnframes(), 6002)
+
+    def test_queue(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Event
+        active = Barrier(3, timeout=5)
+        release = Event()
+
+        def render(lines, path, voice, rate):
+            if lines[0] != "Третий":
+                active.wait()
+                release.wait(5)
+            with wave.open(str(path), "wb") as out:
+                out.setparams((1, 2, 24000, 0, "NONE", ""))
+                out.writeframes(bytes([1, 0]))
+
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)), patch.object(studio, "WINDOWS", True), patch.object(studio, "render", render):
+            args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+            data = studio.open_chapter(args)
+            folder = Path(root) / data["id"]
+            old = studio.load(folder)
+            old["auto"] = True
+            old["rows"][0]["text"] = "У́тро"
+            old["rows"].append(dict(text="Третий", gap=0))
+            studio.save(folder, old)
+            (folder / "chapter.wav").touch()
+            data = studio.open_chapter(args)
+            self.assertEqual(data["rows"][0]["text"], "Утро")
+            self.assertFalse(data["compiled"])
+            with ThreadPoolExecutor(1) as pool:
+                job = pool.submit(studio.api, "generate", data)
+                try:
+                    active.wait()
+                    self.assertEqual(studio.api("progress", data)["jobs"],
+                                     {0: "running", 1: "running", 2: "queued"})
+                finally:
+                    release.set()
+                self.assertTrue(job.result()["compiled"])
+            self.assertFalse(studio.api("progress", data)["active"])
+
+    def test_import(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "ROOT", Path(root)), patch.object(studio, "OUT", Path(root)/"output"):
+            events = []
+            raw = Path("demo.fb2").read_bytes()
+            result = studio.import_book("Книга.FB2", raw, events.append)
+            self.assertEqual(result["titles"], ["Утро", "Письмо"])
+            self.assertEqual(events[-1]["done"], 4)
+            self.assertEqual(events[-1]["total"], 4)
+            self.assertEqual(events[-1]["chapter"], 2)
+            with patch.object(studio, "fragments", side_effect=AssertionError):
+                data = studio.open_chapter(dict(book="Книга.fb2", chapter=2, voice=studio.VOICES[0]))
+                self.assertEqual(data["rows"][0]["text"], "Письмо")
+            for name, body in [("../bad.fb2", raw), ("bad.fb2", b"<bad>"), ("Книга.fb2", raw+b" ")]:
+                with self.assertRaises(ValueError):
+                    studio.import_book(name, body, events.append)
+            self.assertEqual(studio.books()["Книга.fb2"].read_bytes(), raw)
+            self.assertNotIn("bad.fb2", studio.books())
+
+    def test_http_upload(self):
+        import json
+        import threading
+        from urllib.parse import quote
+        from http.client import HTTPConnection
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "ROOT", Path(root)), patch.object(studio, "OUT", Path(root)/"output"):
+            with studio.ThreadingHTTPServer(("127.0.0.1", 0), studio.Handler) as server:
+                thread = threading.Thread(target=server.handle_request, daemon=True)
+                thread.start()
+                client = HTTPConnection(*server.server_address, timeout=10)
+                try:
+                    client.request("POST", "/upload", Path("demo.fb2").read_bytes(),
+                                   {"Content-Type": "application/octet-stream", "X-Book-Name": quote("Пример.fb2")})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    events = [json.loads(line) for line in response]
+                    self.assertEqual(events[0]["stage"], "Проверка FB2")
+                    self.assertEqual(events[-2]["done"], events[-2]["total"])
+                    self.assertEqual(events[-1]["result"]["name"], "Пример.fb2")
+                finally:
+                    client.close()
+                    thread.join(2)
+
+    def test_edit_other_chapter_while_running(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        started, release = Event(), Event()
+
+        def fake(folder, voice, i, row):
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError("Generation blocked")
+            with wave.open(str(studio.recording(folder, i, row)), "wb") as out:
+                out.setparams((1, 2, 24000, 0, "NONE", ""))
+                out.writeframes(bytes([1, 0]))
+
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)), patch.object(studio, "generate", side_effect=fake):
+            args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+            with ThreadPoolExecutor(2) as pool, patch.object(studio, "background", pool):
+                first = studio.open_chapter(args)
+                try:
+                    pending = studio.api("enqueue", first)
+                    self.assertTrue(started.wait(2))
+                    self.assertTrue(pending["active"])
+                    with self.assertRaises(ValueError):
+                        studio.api("save", pending)
+                    second = studio.open_chapter(dict(args, chapter=2))
+                    second["rows"][0]["text"] = "Новое письмо"
+                    edited = studio.api("save", second)
+                    self.assertTrue(studio.api("enqueue", edited)["active"])
+                    self.assertTrue(studio.open_chapter(args)["active"])
+                finally:
+                    release.set()
+            finished = studio.open_chapter(args)
+            self.assertFalse(finished["active"])
+            self.assertTrue(finished["compiled"])
+            other = studio.open_chapter(dict(args, chapter=2))
+            self.assertEqual(other["rows"][0]["text"], "Новое письмо")
+            self.assertTrue(other["compiled"])

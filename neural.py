@@ -7,7 +7,7 @@ from pathlib import Path
 from collections import deque
 import sqlite3
 from preparation import dictionary
-from prosody import DEFAULTS, fragments, engine
+from prosody import DEFAULTS, fragments, plain
 import json
 import wave
 
@@ -33,7 +33,7 @@ def synthesize(text, path, speaker):
     import soundfile as sf
     import numpy as np
     audio, rate = model.generate_custom_voice(
-        text=text, language="Russian", speaker=speaker, instruct=STYLE)
+        text=plain(text), language="Russian", speaker=speaker, instruct=STYLE)
     if not audio[0].size or not np.isfinite(audio[0]).all():
         raise ValueError("Invalid audio")
     temp = path.with_suffix(".tmp.wav")
@@ -93,12 +93,12 @@ def dispatch(tasks, pools, db):
         raise RuntimeError(f"Ошибки синтеза {failed}, см. queue.sqlite")
 
 
-def run(book, speaker, output, auto=False, pauses=None):
+def run(book, speaker, output, pauses=None):
     rules = dictionary(book.with_suffix(".json"))
     revision = (WEIGHTS / "revision.txt").read_text().strip()
     version = b"".join(Path(__file__).with_name(f).read_bytes()
                        for f in ("audiogen.py", "preparation.py", "prosody.py"))
-    key = sha256(book.read_bytes() + version + repr((revision, speaker, STYLE, rules, auto)).encode()).hexdigest()[:12]
+    key = sha256(book.read_bytes() + version + repr((revision, speaker, STYLE, rules)).encode()).hexdigest()[:12]
     dest = output / f"{book.stem}_{speaker}_{key}"
     cache = dest / "parts"
     cache.mkdir(parents=True, exist_ok=True)
@@ -107,7 +107,7 @@ def run(book, speaker, output, auto=False, pauses=None):
     tasks = []
     for n, lines in enumerate(chapters(book), 1):
         target = dest / f"{n:04}.wav"
-        items = list(fragments(lines, rules, auto, pauses))
+        items = list(fragments(lines, rules, pauses))
         if not items:
             continue
         marker = cache / f"{n}.json"
@@ -151,7 +151,7 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["download", "check", "read", "preview"])
     parser.add_argument("book", nargs="?", type=Path, default=Path("/demo.fb2"))
     parser.add_argument("--speaker", choices=["Ryan", "Vivian", "Aiden", "Serena"], default="Ryan")
-    parser.add_argument("--no-stress", action="store_true")
+    parser.add_argument("--no-stress", action="store_true", help=argparse.SUPPRESS)
     for kind, ms in DEFAULTS.items():
         parser.add_argument("--pause-" + kind, type=int, default=ms, metavar="MS")
     args = parser.parse_args()
@@ -165,11 +165,10 @@ if __name__ == "__main__":
         marker.unlink(missing_ok=True)
         snapshot_download(MODEL, revision=revision, local_dir=WEIGHTS)
         marker.write_text(revision)
-        engine()
     elif args.action == "preview":
         rules = dictionary(args.book.with_suffix(".json"))
         for n, lines in enumerate(chapters(args.book), 1):
-            for j, (text, ms) in enumerate(fragments(lines, rules, not args.no_stress, pauses)):
+            for j, (text, ms) in enumerate(fragments(lines, rules, pauses)):
                 print(f"[{n}-{j}] {text}  [{ms} мс]")
     elif args.action == "check":
         import torch
@@ -179,4 +178,4 @@ if __name__ == "__main__":
             print(torch.cuda.get_device_properties(i))
             torch.ones(1, device=f"cuda:{i}").cpu()
     else:
-        run(args.book, args.speaker, Path("/output"), not args.no_stress, pauses)
+        run(args.book, args.speaker, Path("/output"), pauses)

@@ -4,7 +4,7 @@ RUN pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 --index-url https:
 RUN pip install --no-cache-dir qwen-tts==0.1.1 soundfile && pip check && python -c "from qwen_tts import Qwen3TTSModel"
 WORKDIR /app
 COPY requirements-text.txt ./
-RUN pip install --no-cache-dir -r requirements-text.txt ruaccent==1.6.0
+RUN pip install --no-cache-dir -r requirements-text.txt
 COPY audiogen.py neural.py preparation.py prosody.py studio.py studio.html ./
 ENTRYPOINT ["python","-u","neural.py"]
 

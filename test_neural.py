@@ -82,19 +82,13 @@ class Pipeline(unittest.TestCase):
         ]:
             self.assertEqual(normalize(source), expected)
 
-    def test_context_projection(self):
-        from prosody import stress
-        with patch("prosody.engine") as model:
-            model.return_value.process_all.side_effect = [
-                "Ст+арый з+амок.", "Дверн+ой зам+ок.", "зам+ок", "лишнее слово"]
-            self.assertEqual(stress("Старый замок."), "Ста́рый за́мок.")
-            self.assertEqual(stress("Дверной замок."), "Дверно́й замо́к.")
-            self.assertEqual(stress("за́мок"), "за́мок")
-            self.assertEqual(stress("текст"), "текст")
+    def test_plain(self):
+        from prosody import fragments
+        self.assertEqual(list(fragments(["У́тро. Ёлка."], {"Утро":"У́тро"})), [("Утро. Ёлка.", 0)])
 
     def test_pauses(self):
         from audiogen import Title
         from prosody import fragments
         lines = [Title("Утро"), "Светало.", "Снег.", "— Кто там?", "— Я."]
-        self.assertEqual([ms for _, ms in fragments(lines, {}, False)], [850,450,280,280,0])
-        self.assertEqual(list(fragments(["лес шумел, " * 30], {}, False))[0][1], 100)
+        self.assertEqual([ms for _, ms in fragments(lines, {})], [850,450,280,280,0])
+        self.assertEqual(list(fragments(["лес шумел, " * 30], {}))[0][1], 100)
