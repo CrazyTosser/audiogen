@@ -148,3 +148,30 @@ class Editor(unittest.TestCase):
             other = studio.open_chapter(dict(args, chapter=2))
             self.assertEqual(other["rows"][0]["text"], "Новое письмо")
             self.assertTrue(other["compiled"])
+
+    def test_merge_and_keep_audio(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)):
+            args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+            data = studio.open_chapter(args)
+            folder = Path(root) / data["id"]
+            original = studio.load(folder)
+            original["rows"] = [dict(text=t, gap=i*100) for i,t in enumerate(
+                ["Утро", "Город спал.", "Светало.", "Конец."])]
+            original["rows"][-1]["gap"] = 0
+            studio.save(folder, original)
+            sibling = studio.recording(folder, 3, original["rows"][3])
+            sibling.touch()
+            data = studio.open_chapter(args)
+            for invalid in [[0, 2], [1], [-1, 0]]:
+                with self.assertRaises(ValueError):
+                    studio.api("save", dict(data, merge=invalid))
+            data["rows"][1]["text"] = "Я" * 240
+            with self.assertRaises(ValueError):
+                studio.api("save", dict(data, merge=[0, 1]))
+            data["rows"][1]["text"] = "Город ещё спал."
+            result = studio.api("save", dict(data, merge=[0, 1, 2]))
+            self.assertEqual(len(result["rows"]), 2)
+            self.assertEqual(result["rows"][0]["text"], "Утро. Город ещё спал. Светало.")
+            self.assertEqual(result["rows"][0]["gap"], 200)
+            self.assertIsNone(result["rows"][0]["audio"])
+            self.assertEqual(studio.api("save", result)["rows"][1]["audio"], sibling.name)

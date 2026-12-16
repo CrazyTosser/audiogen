@@ -112,7 +112,8 @@ def save(folder, state):
 
 
 def recording(folder, i, row):
-    return folder / f"{i}-{sha256(row['text'].encode()).hexdigest()[:20]}.wav"
+    slot = row.get("slot", i)
+    return folder / f"{slot}-{sha256(row['text'].encode()).hexdigest()[:20]}.wav"
 
 
 def view(folder, state):
@@ -213,7 +214,25 @@ def api(action, data):
                     and len(r["text"]) <= 240 and type(r["gap"]) == int and 0 <= r["gap"] <= 10000 for r in new):
                 raise ValueError("Введите от 1 до 240 символов и паузу от 0 до 10000 мс.")
             new[-1]["gap"] = 0
-            state["rows"] = [dict(text=plain(r["text"]), gap=r["gap"]) for r in new]
+            updated = [dict(text=plain(r["text"]), gap=r["gap"], slot=rows[i].get("slot", i))
+                       for i, r in enumerate(new)]
+            if "merge" in data:
+                indices = data["merge"]
+                if (not isinstance(indices, list) or not 2 <= len(indices) <= len(rows)
+                        or not all(type(i) is int and 0 <= i < len(rows) for i in indices)
+                        or any(b != a + 1 for a, b in zip(indices, indices[1:]))):
+                    raise ValueError("Выберите соседние фрагменты.")
+                start, end = indices[0], indices[-1]
+                texts = [updated[i]["text"].strip() for i in indices]
+                for i in range(len(texts) - 1):
+                    if texts[i][-1].isalnum() and texts[i+1][0].isupper():
+                        texts[i] += "."
+                merged = " ".join(texts)
+                if len(merged) > 240:
+                    raise ValueError(f"После объединения {len(merged)} символов. Максимум 240.")
+                updated[start:end+1] = [dict(text=merged, gap=updated[end]["gap"],
+                                             slot=updated[start]["slot"])]
+            state["rows"] = updated
         elif action not in ("generate", "enqueue"):
             raise ValueError("Неизвестное действие")
         errors.pop(key, None)

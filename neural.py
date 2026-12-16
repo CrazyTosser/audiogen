@@ -1,4 +1,5 @@
 import argparse
+import re
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import ExitStack
 from hashlib import sha256
@@ -29,15 +30,54 @@ def initialize(index):
         attn_implementation="eager")
 
 
+SHORT_STYLE = "Say this short Russian phrase once, at a natural conversational pace. Keep vowels brief and finish promptly."
+
+
+def render_qwen(text, speaker):
+    import numpy as np
+    text = plain(text).strip()
+    syllables = len(re.findall("[аеёиоуыэюя]", text, re.I))
+    short = 1 <= syllables <= 4 and len(text.split()) <= 3 and len(text) <= 24
+    if short and text[-1].isalnum():
+        text += "."
+    target = .20 + .24 * syllables
+    best = None
+    for attempt in range(3 if short else 1):
+        style = SHORT_STYLE if short else STYLE
+        if attempt:
+            style += " Speak briskly, without elongating the word."
+        audio, rate = model.generate_custom_voice(
+            text=text, language="Russian", speaker=speaker, instruct=style)
+        samples = audio[0]
+        if not samples.size or not np.isfinite(samples).all():
+            continue
+        if not short:
+            return samples, rate
+        # Ignore silence at the edges when comparing takes. Keep a margin
+        # for quiet consonants and never cut the voiced part to a time limit.
+        magnitude = np.abs(samples)
+        active = np.flatnonzero(magnitude > max(.0001, magnitude.max() * .006))
+        if not active.size:
+            continue
+        start, stop = int(active[0]), int(active[-1]) + 1
+        duration = (stop - start) / rate
+        if duration < .09 * syllables:
+            continue
+        score = abs(duration - target)
+        if best is None or score < best[0]:
+            best = score, samples[max(0, start - rate // 16):stop + rate // 10], rate
+        if target * .55 <= duration <= target * 1.35:
+            break
+    if best is None:
+        raise ValueError("Invalid or empty speech")
+    return best[1], best[2]
+
+
 def synthesize(text, path, speaker):
     import soundfile as sf
-    import numpy as np
-    audio, rate = model.generate_custom_voice(
-        text=plain(text), language="Russian", speaker=speaker, instruct=STYLE)
-    if not audio[0].size or not np.isfinite(audio[0]).all():
-        raise ValueError("Invalid audio")
+    samples, rate = render_qwen(text, speaker)
     temp = path.with_suffix(".tmp.wav")
-    sf.write(temp, audio[0], rate, subtype="PCM_16")
+    sf.write(temp, samples, rate, subtype="PCM_16")
     temp.replace(path)
 
 
@@ -98,7 +138,7 @@ def run(book, speaker, output, pauses=None):
     revision = (WEIGHTS / "revision.txt").read_text().strip()
     version = b"".join(Path(__file__).with_name(f).read_bytes()
                        for f in ("audiogen.py", "preparation.py", "prosody.py"))
-    key = sha256(book.read_bytes() + version + repr((revision, speaker, STYLE, rules)).encode()).hexdigest()[:12]
+    key = sha256(book.read_bytes() + version + repr((revision, speaker, STYLE, SHORT_STYLE, rules)).encode()).hexdigest()[:12]
     dest = output / f"{book.stem}_{speaker}_{key}"
     cache = dest / "parts"
     cache.mkdir(parents=True, exist_ok=True)
