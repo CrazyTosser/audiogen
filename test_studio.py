@@ -64,12 +64,12 @@ class Editor(unittest.TestCase):
                 job = pool.submit(studio.api, "generate", data)
                 try:
                     active.wait()
-                    self.assertEqual(studio.api("progress", data)["jobs"],
+                    self.assertEqual(studio.snapshot()[data["id"]]["jobs"],
                                      {0: "running", 1: "running", 2: "queued"})
                 finally:
                     release.set()
                 self.assertTrue(job.result()["compiled"])
-            self.assertFalse(studio.api("progress", data)["active"])
+            self.assertNotIn(data["id"], studio.snapshot())
 
     def test_import(self):
         with tempfile.TemporaryDirectory() as root, patch.object(studio, "ROOT", Path(root)), patch.object(studio, "OUT", Path(root)/"output"):
@@ -175,3 +175,103 @@ class Editor(unittest.TestCase):
             self.assertEqual(result["rows"][0]["gap"], 200)
             self.assertIsNone(result["rows"][0]["audio"])
             self.assertEqual(studio.api("save", result)["rows"][1]["audio"], sibling.name)
+
+    def test_websocket_queue(self):
+        import json
+        import threading
+        from websockets.sync.client import connect
+        from concurrent.futures import ThreadPoolExecutor
+        release = threading.Event()
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)), patch.object(studio, "generate", side_effect=lambda *args: release.wait(5)):
+            with studio.ThreadingHTTPServer(("127.0.0.1", 0), studio.Handler) as server, ThreadPoolExecutor(2) as pool, patch.object(studio, "background", pool):
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                host = "127.0.0.1:" + str(server.server_port)
+                url = "ws://" + host + "/progress"
+                try:
+                    with connect(url, origin="http://" + host, proxy=None, close_timeout=1) as client:
+                        self.assertEqual(json.loads(client.recv(2)), {})
+                        for n in (1, 2):
+                            result = studio.open_chapter(dict(book="demo.fb2", voice=studio.VOICES[0], chapter=n))
+                            studio.api("enqueue", result)
+                            queue = json.loads(client.recv(2))
+                            self.assertEqual(len(queue), n)
+                            self.assertEqual(queue[result["id"]]["chapter"], n)
+                        with connect(url, proxy=None, close_timeout=1) as second:
+                            self.assertEqual(json.loads(second.recv(2)), queue)
+                        release.set()
+                        while json.loads(client.recv(3)):
+                            pass
+                finally:
+                    release.set()
+                    server.shutdown()
+
+    def test_two_independent_fragments_same_chapter(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        started = [Event(), Event()]
+        release = Event()
+
+        def fake(folder, voice, i, row):
+            started[i].set()
+            if not release.wait(5):
+                raise TimeoutError("Second fragment did not start")
+            with wave.open(str(studio.recording(folder, i, row)), "wb") as out:
+                out.setparams((1, 2, 24000, 0, "NONE", ""))
+                out.writeframes(bytes([i+1, 0]))
+
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)), patch.object(studio, "generate", side_effect=fake):
+            args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+            with patch.object(studio.neural, "join", wraps=studio.neural.join) as join, ThreadPoolExecutor(2) as pool, patch.object(studio, "background", pool):
+                try:
+                    first = studio.api("enqueue", dict(studio.open_chapter(args), index=0))
+                    self.assertTrue(started[0].wait(2))
+                    with self.assertRaises(ValueError):
+                        studio.api("enqueue", dict(first, index=0))
+                    first["rows"][1]["text"] = "Новый текст."
+                    edited = studio.api("save", first)
+                    second = studio.api("enqueue", dict(edited, index=1))
+                    self.assertTrue(started[1].wait(2))
+                    self.assertEqual(set(second["jobs"]), {0, 1})
+                    self.assertFalse(join.called)
+                finally:
+                    release.set()
+            join.assert_called_once()
+            result = studio.open_chapter(args)
+            self.assertTrue(result["compiled"])
+            self.assertFalse(result["active"])
+            self.assertEqual(result["rows"][1]["text"], "Новый текст.")
+            self.assertTrue(all(row["audio"] for row in result["rows"]))
+
+    def test_voice_switch_and_restart(self):
+        import json
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)):
+            args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+            other = dict(args, voice=studio.VOICES[1])
+            source = studio.open_chapter(args)
+            source["rows"][0].update(text="Раннее утро", gap=335)
+            source = studio.api("save", dict(source, checkpoint=True))
+            target = studio.open_chapter(other)
+            def switch(state, mode):
+                return studio.api("switch", dict(state, mode=mode, sourceVoice=source["voice"],
+                                                 sourceVersion=source["version"]))
+            copied = switch(target, "keep")
+            self.assertEqual(copied["rows"], source["rows"])
+            self.assertNotEqual(copied["id"], source["id"])
+            merged = studio.api("save", dict(copied, merge=[0, 1]))
+            saved = studio.api("checkpoint", merged)
+            reset = switch(saved, "reset")
+            self.assertEqual(reset["rows"], target["rows"])
+            self.assertEqual(studio.open_chapter(args)["rows"][0]["gap"], 335)
+            script = """import studio,json,sys
+studio.OUT=studio.Path(sys.argv[1])
+state=studio.open_chapter(json.loads(sys.argv[2]))
+print(json.dumps(studio.api('restore',state)))"""
+            restored = json.loads(subprocess.check_output(
+                [sys.executable, "-B", "-c", script, root, json.dumps(other)]))
+            self.assertEqual(restored["rows"], merged["rows"])
+            self.assertEqual(len(restored["rows"]), 1)
+            self.assertTrue(restored["saved"])
+            with self.assertRaises(ValueError):
+                switch(saved, "reset")

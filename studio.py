@@ -8,6 +8,10 @@ from xml.etree.ElementTree import ParseError
 import os
 import shutil
 import threading
+import socket
+import select
+from websockets.server import ServerProtocol
+from websockets.protocol import OPEN
 import traceback
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
 from hashlib import sha256
@@ -119,8 +123,17 @@ def recording(folder, i, row):
 def view(folder, state):
     rows = [dict(row, audio=path.name if path.exists() else None)
             for i, row in enumerate(state["rows"]) for path in [recording(folder, i, row)]]
-    return dict(state, rows=rows, id=folder.name, active=folder.name in busy,
+    public = {k: v for k, v in state.items() if k != "checkpoint"}
+    return dict(public, saved="checkpoint" in state, rows=rows, id=folder.name, active=folder.name in busy, jobs=progress.get(folder.name, {}).copy(),
                 error=errors.get(folder.name), compiled=(folder / "chapter.wav").exists())
+
+
+def normalized_rows(book, raw, rules, n):
+    cached = prepared(raw, rules) / f"{n}.json"
+    if cached.exists():
+        return json.loads(cached.read_text(encoding="utf8"))
+    lines = next(lines for i, lines in enumerate(chapters(book), 1) if i == n)
+    return [dict(text=t, gap=g) for t, g in fragments(lines, rules)]
 
 
 def open_chapter(data):
@@ -135,17 +148,15 @@ def open_chapter(data):
     folder = OUT / key
     with lock:
         if not (folder / "state.json").exists():
-            cached = prepared(raw, rules) / f"{n}.json"
-            if cached.exists():
-                rows = json.loads(cached.read_text(encoding="utf8"))
-            else:
-                lines = next(lines for i, lines in enumerate(chapters(book), 1) if i == n)
-                rows = [dict(text=t, gap=g) for t, g in fragments(lines, rules)]
+            rows = normalized_rows(book, raw, rules, n)
             if not rows:
                 raise ValueError("Пустая глава")
             folder.mkdir(parents=True, exist_ok=True)
             save(folder, dict(rows=rows, voice=voice, version=0))
         state = load(folder)
+        if "book" not in state:
+            state.update(book=book.name, chapter=n)
+            save(folder, state)
         if "auto" in state:
             state.pop("auto")
             for row in state["rows"]:
@@ -163,6 +174,7 @@ def generate(folder, voice, i, row):
     try:
         with lock:
             progress[folder.name][i] = "running"
+            notify_queue()
         if WINDOWS:
             temp = path.with_suffix(".new.wav")
             temp.unlink(missing_ok=True)
@@ -175,6 +187,7 @@ def generate(folder, voice, i, row):
 
 
 busy = set()
+pending_runs = {}
 progress = {}
 errors = {}
 background = ThreadPoolExecutor(2, thread_name_prefix="chapter")
@@ -188,6 +201,7 @@ def tracked(folder, voice, i, row):
     finally:
         with lock:
             progress[folder.name][i] = result
+            notify_queue()
 
 
 def api(action, data):
@@ -202,12 +216,57 @@ def api(action, data):
         raise ValueError("Неизвестный проект")
     folder = OUT / key
     with lock:
-        if action == "progress":
-            return dict(active=key in busy, jobs=progress.get(key, {}).copy())
         state = load(folder)
-        if key in busy or data["version"] != state["version"]:
+        if (key in busy and not pending_runs[key]) or data["version"] != state["version"]:
             raise ValueError("Глава занята или изменена. Обновите страницу.")
         rows = state["rows"]
+        if action in ("restore", "switch", "checkpoint"):
+            if action == "checkpoint":
+                state["checkpoint"] = rows
+            else:
+                if key in busy:
+                    raise ValueError("Этот голос сейчас озвучивает главу. Дождитесь завершения.")
+                if action == "restore":
+                    if "checkpoint" not in state:
+                        raise ValueError("Нет сохранённой копии.")
+                    replacement = state["checkpoint"]
+                else:
+                    book = books()[state["book"]]
+                    raw = book.read_bytes()
+                    rules = dictionary(book.with_suffix(".json"))
+                    n = state["chapter"]
+                    def project(voice):
+                        return sha256(raw + repr((voice, n, rules)).encode()).hexdigest()[:24]
+                    if project(state["voice"]) != key or data["sourceVoice"] not in VOICES:
+                        raise ValueError("Книга или словарь изменены. Откройте главу заново.")
+                    if data["mode"] == "keep":
+                        source = load(OUT / project(data["sourceVoice"]))
+                        if source["version"] != data["sourceVersion"]:
+                            raise ValueError("Исходная глава изменилась. Откройте её заново.")
+                        replacement = source["rows"]
+                    elif data["mode"] == "reset":
+                        replacement = normalized_rows(book, raw, rules, n)
+                    else:
+                        raise ValueError("Неизвестный режим смены голоса.")
+                if replacement != rows:
+                    if action == "switch":
+                        state.setdefault("checkpoint", rows)
+                    state["rows"] = replacement
+                    (folder / "chapter.wav").unlink(missing_ok=True)
+                    errors.pop(key, None)
+            state["version"] += 1
+            if key in busy:
+                batches[key]["version"] = state["version"]
+                notify_queue()
+            save(folder, state)
+            return view(folder, state)
+        occupied = {i for i, job in progress.get(key, {}).items() if job in ("queued", "running")}
+        index = data.get("index")
+        if action in ("generate", "enqueue"):
+            if index is not None and (type(index) != int or not 0 <= index < len(rows)):
+                raise ValueError("Неверный номер фрагмента.")
+            if index in occupied or (index is None and key in busy):
+                raise ValueError("Задание уже в очереди.")
         if action == "save":
             new = data["rows"]
             if len(new) != len(rows) or not all(isinstance(r["text"], str) and plain(r["text"]).strip()
@@ -216,6 +275,10 @@ def api(action, data):
             new[-1]["gap"] = 0
             updated = [dict(text=plain(r["text"]), gap=r["gap"], slot=rows[i].get("slot", i))
                        for i, r in enumerate(new)]
+            if occupied and ("merge" in data or len(occupied) == len(rows) or any(
+                    updated[i]["text"] != rows[i]["text"] or updated[i]["gap"] != rows[i]["gap"]
+                    for i in occupied)):
+                raise ValueError("Нельзя менять занятые фрагменты или объединять строки во время озвучки.")
             if "merge" in data:
                 indices = data["merge"]
                 if (not isinstance(indices, list) or not 2 <= len(indices) <= len(rows)
@@ -233,28 +296,40 @@ def api(action, data):
                 updated[start:end+1] = [dict(text=merged, gap=updated[end]["gap"],
                                              slot=updated[start]["slot"])]
             state["rows"] = updated
+            if data.get("checkpoint"):
+                state["checkpoint"] = updated
         elif action not in ("generate", "enqueue"):
             raise ValueError("Неизвестное действие")
-        errors.pop(key, None)
+        if key not in busy:
+            errors.pop(key, None)
         (folder / "chapter.wav").unlink(missing_ok=True)
         state["version"] += 1
         save(folder, state)
+        if key in busy:
+            batches[key]["version"] = state["version"]
         if action == "save":
+            if key in busy:
+                notify_queue()
             return view(folder, state)
-        index = data.get("index")
         paths = [recording(folder, i, row) for i, row in enumerate(rows)]
         selected = [i for i, path in enumerate(paths)
                     if i == index or (index is None and not path.exists())]
-        progress[key] = dict.fromkeys(selected, "queued")
+        progress.setdefault(key, {}).update(dict.fromkeys(selected, "queued"))
         busy.add(key)
+        pending_runs[key] = pending_runs.get(key, 0) + 1
+        batch = batches.setdefault(key, dict(book=state["book"], chapter=state["chapter"],
+                                            voice=state["voice"], version=state["version"], texts={}, audio={}))
+        batch["audio"].update({i: paths[i].name for i in selected})
+        batch["texts"].update({i: rows[i]["text"][:85] for i in selected})
+        notify_queue()
         if action == "enqueue":
-            background.submit(process_chapter, folder, state, selected, paths)
+            background.submit(process_chapter, folder, state, selected)
             return view(folder, state)
-    process_chapter(folder, state, selected, paths)
+    process_chapter(folder, state, selected)
     return view(folder, state)
 
 
-def process_chapter(folder, state, selected, paths):
+def process_chapter(folder, state, selected):
     key = folder.name
     rows = state["rows"]
     try:
@@ -263,7 +338,25 @@ def process_chapter(folder, state, selected, paths):
                     for i in selected]
             for job in jobs:
                 job.result()
-        if all(p.exists() for p in paths):
+    except Exception as exc:
+        with lock:
+            errors[key] = str(exc) or type(exc).__name__
+        raise
+    finally:
+        with lock:
+            pending_runs[key] -= 1
+            last = pending_runs[key] == 0
+        if last:
+            finish_chapter(folder)
+
+
+def finish_chapter(folder):
+    key = folder.name
+    try:
+        # Other rows may have been edited while synthesis was running.
+        rows = load(folder)["rows"]
+        paths = [recording(folder, i, row) for i, row in enumerate(rows)]
+        if key not in errors and all(p.exists() for p in paths):
             neural.join(paths, folder / "chapter.wav", [r["gap"] for r in rows])
     except Exception as exc:
         with lock:
@@ -272,10 +365,83 @@ def process_chapter(folder, state, selected, paths):
     finally:
         with lock:
             busy.remove(key)
+            pending_runs.pop(key)
             progress.pop(key, None)
+            batches.pop(key, None)
+            notify_queue()
+
+
+batches = {}
+listeners = set()
+
+
+def notify_queue():
+    # Called under lock. Coalesce pending notifications for slow clients.
+    for writer in listeners:
+        try:
+            writer.send(b"1")
+        except OSError:
+            pass
+
+
+def snapshot():
+    with lock:
+        return {key: dict(batch, jobs=progress[key].copy()) for key, batch in batches.items()}
 
 
 class Handler(BaseHTTPRequestHandler):
+    def stream_progress(self):
+        self.close_connection = True
+        host = self.headers.get("Host")
+        ws = ServerProtocol(origins=[None, f"http://{host}", f"https://{host}"], max_size=1024)
+        headers = "".join(f"{k}: {v}\r\n" for k, v in self.headers.raw_items())
+        ws.receive_data(self.raw_requestline + headers.encode("latin1") + b"\r\n")
+        events = ws.events_received()
+        if not events:
+            return self.send_error(400)
+        ws.send_response(ws.accept(events[0]))
+        conn = self.connection
+        conn.settimeout(15)
+
+        def flush():
+            for packet in ws.data_to_send():
+                if packet:
+                    conn.sendall(packet)
+
+        flush()
+        if ws.state != OPEN:
+            return
+        reader, writer = socket.socketpair()
+        with reader, writer:
+            writer.setblocking(False)
+            with lock:
+                listeners.add(writer)
+            try:
+                changed = True
+                while ws.state == OPEN:
+                    if changed:
+                        ws.send_text(json.dumps(snapshot(), ensure_ascii=False).encode())
+                        flush()
+                    ready, _, _ = select.select([conn, reader], [], [], 25)
+                    changed = reader in ready
+                    if changed:
+                        reader.recv(65536)
+                    if conn in ready:
+                        data = conn.recv(4096)
+                        if not data:
+                            return
+                        ws.receive_data(data)
+                        ws.events_received()
+                        flush()
+                    if not ready:
+                        ws.send_ping(b"queue")
+                        flush()
+            except OSError:
+                return
+            finally:
+                with lock:
+                    listeners.discard(writer)
+
     def send(self, body, mime, status=200):
         self.send_response(status)
         self.send_header("Content-Type", mime)
@@ -286,6 +452,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path == "/progress":
+            return self.stream_progress()
         if path == "/":
             return self.send(Path("studio.html").read_bytes(), "text/html; charset=utf-8")
         if re.fullmatch(r"/[a-f0-9]{24}/(chapter|[0-9]+-[a-f0-9]{20})[.]wav", path):
@@ -322,6 +490,8 @@ class Handler(BaseHTTPRequestHandler):
             emit(dict(error=str(exc) or type(exc).__name__))
 
     def do_POST(self):
+        if self.path == "/progress":
+            return self.send_error(405)
         if self.path == "/upload":
             return self.upload()
         if self.headers.get("Content-Type") != "application/json" or int(self.headers.get("Content-Length", 0)) > 8000000:
