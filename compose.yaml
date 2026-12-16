@@ -1,0 +1,59 @@
+services:
+  download:
+    profiles: [setup]
+    image: audiogen:qwen
+    command: [download]
+    volumes:
+      - ./models:/models
+  preview:
+    profiles: [tools]
+    image: audiogen:qwen
+    network_mode: none
+    environment: {HF_HUB_OFFLINE: "1"}
+    entrypoint: ["python", "-u", "neural.py", "preview"]
+    volumes:
+      - ./models:/models:ro
+      - ./books:/books:ro
+      - ./demo.fb2:/demo.fb2:ro
+  reader:
+    image: audiogen:qwen
+    build: .
+    network_mode: none
+    environment:
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - ./models:/models:ro
+      - ./books:/books:ro
+      - ./demo.fb2:/demo.fb2:ro
+      - ./output:/output
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0", "1"]
+              capabilities: [gpu]
+
+  studio:
+    profiles: [studio]
+    image: audiogen:qwen
+    build: .
+    entrypoint: ["python", "-u", "studio.py"]
+    ports: ["127.0.0.1:8765:8765"]
+    environment: {DATA_DIR: "/", HF_HUB_OFFLINE: "1", OMP_NUM_THREADS: "2"}
+    volumes:
+      - ./models:/models:ro
+      - ./books:/books:ro
+      - ./output:/output
+      - ./demo.fb2:/app/demo.fb2:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0", "1"]
+              capabilities: [gpu]
+networks:
+  default:
+    name: audiogen_default

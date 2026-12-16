@@ -1,0 +1,84 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AudioGen · Студия</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f5f0;color:#242d2a;font:15px system-ui}header,nav,footer,.line{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header{background:#153e36;color:white;padding:18px 5%}b{font-size:21px;letter-spacing:-.7px}header b:before{content:'▎▌▏▍';color:#acf19d;font-size:19px;margin-right:10px}main{max-width:1080px;margin:auto;padding:28px 20px 110px}nav{padding-bottom:22px;border-bottom:1px solid #d5dad3}label,small,.muted{color:#5d6b66;font-size:13px}select,button,input,a{border:1px solid #cdd6cf;background:white;color:#214c40;padding:9px 13px;border-radius:8px;font:inherit}button,a{cursor:pointer;font-weight:600;text-decoration:none}button:hover,a:hover{background:#e2f1e4}button:disabled{opacity:.5;cursor:default}select{display:block;width:100%;margin-top:5px;font-size:15px}label{min-width:0}nav label{flex:1;min-width:140px}nav label:nth-child(2){flex:2}h1{font:normal 32px Georgia;margin:24px 0 7px}article{background:white;border:1px solid #dce1db;border-radius:14px;margin:15px 0;padding:16px 20px}article:focus-within{border-color:#40816c;box-shadow:0 0 0 2px #dcebe2}textarea{display:block;width:100%;background:#fafbf8;border:1px solid #e6ebe4;border-radius:8px;padding:12px;font:21px/1.5 Georgia;color:#222;resize:vertical;margin:12px 0}input{width:90px}footer{position:fixed;bottom:0;background:white;left:0;right:0;padding:14px 5%;border-top:1px solid #ddd}footer span,.push{margin-right:auto}.primary{background:#17604d;color:white;border:0;padding:12px 18px}.primary:hover{background:#124536}audio{max-width:100%;height:38px}#msg{max-width:50vw;max-height:80px;overflow:auto}#error{color:#ad322a}header span{color:#cae2d7}.num{font-variant-numeric:tabular-nums;color:#17604d;font-weight:650}main[aria-busy=true]{opacity:.65} [hidden]{display:none}
+</style>
+<header><b>AudioGen</b><span> / Студия озвучки</span></header>
+<main id="main"><nav><label>Книга<select id="book"></select></label><label>Глава<select id="chapter"></select></label><label>Голос<select id="voice"></select></label></nav>
+<h1 id="heading">Подготовка текста…</h1><div class="line"><small id="stats" class="push"></small><a id="download" hidden download="chapter.wav">Скачать WAV ↓</a></div>
+<p class="muted">Поставьте курсор после гласной и нажмите «Ударение». Повторное нажатие снимает знак.</p>
+<div id="list"></div></main>
+<footer><span id="msg" role="status"></span><button id="save">Сохранить</button><button class="primary" id="build">Собрать главу</button></footer>
+<template id="card"><article><div class="line"><span class="num"></span><small class="push"></small><button class="accent">а́ &nbsp; Ударение</button></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="gen"></button></div></article></template>
+<script>
+const $=id=>document.getElementById(id), book=$('book'), chapter=$('chapter'), voice=$('voice')
+let state, dirty=false, busy=false, selection
+async function api(action,data={}){
+ const res=await fetch('/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+ const json=await res.json(); if(!res.ok)throw Error(json);return json
+}
+function status(text,error=false){$('msg').textContent=text;$('msg').style.color=error?'#ac332a':'#215847'}
+async function task(text,fn){
+ if(busy)return
+ busy=true;$('main').inert=true;$('main').ariaBusy='true';status(text)
+ try{await fn();status('Сохранено')}catch(e){status(e.message,true)}
+ finally{busy=false;$('main').inert=false;$('main').ariaBusy='false'}
+}
+function options(el,arr,numeric=false){el.replaceChildren(...arr.map((t,i)=>new Option(numeric?(i+1)+' · '+t:t,numeric?i+1:t)))}
+function draw(s){
+ state=s;dirty=false
+ $('heading').textContent=chapter.selectedOptions[0].text
+ $('stats').textContent='Готово '+s.rows.filter(r=>r.audio).length+' из '+s.rows.length+'   ·   '+(s.auto?'RUAccent':'Ручные ударения')
+ $('download').hidden=!s.compiled;$('download').href='/'+s.id+'/chapter.wav?v='+s.version
+ $('build').textContent=s.rows.every(r=>r.audio)?'Собрать главу':'Озвучить и собрать'
+ $('list').replaceChildren()
+ s.rows.forEach((r,i)=>{
+  const el=$('card').content.firstElementChild.cloneNode(true), q=x=>el.querySelector(x)
+  const t=q('textarea'),g=q('input'),a=q('audio'),btn=q('.gen')
+  q('.num').textContent='№ '+String(i+1).padStart(3,'0')
+  t.value=r.text;t.setAttribute('aria-label','Текст фрагмента '+(i+1));g.value=r.gap;g.disabled=i===s.rows.length-1
+  if(r.audio)a.src='/'+s.id+'/'+r.audio+'?v='+s.version
+  const refresh=()=>{
+   const has=r.audio&&t.value===r.text
+   a.hidden=!has;if(!has)a.pause()
+   btn.textContent=has?'Переозвучить':'Озвучить'
+   q('small').textContent=(has?'Готово':'Без записи')+' · '+t.value.length+'/240'
+  }
+  refresh()
+  t.oninput=g.oninput=()=>{dirty=true;$('download').hidden=true;status('Есть несохранённые правки');refresh()}
+  q('.accent').onclick=()=>{
+   let p=t.selectionEnd,v=t.value
+   if(v[p-1]==='́')p--
+   if(!/[аеёиоуыэюя]/i.test(v[p-1]||''))return status('Поставьте курсор после гласной',true)
+   if(v[p]==='́')t.setRangeText('',p,p+1,'end')
+   else if(v.length<240)t.setRangeText('́',p,p,'end')
+   else return status('Достигнут лимит символов',true)
+   t.focus();t.oninput()
+  }
+  btn.onclick=()=>generate(i)
+  $('list').append(el)
+ })
+ selection=[book.value,chapter.value,voice.value]
+}
+async function save(){
+ if(!dirty)return
+ const rows=Array.from(document.querySelectorAll('article'),el=>({text:el.querySelector('textarea').value,gap:el.querySelector('input').valueAsNumber}))
+ draw(await api('save',{id:state.id,version:state.version,rows}))
+}
+async function open(){draw(await api('open',{book:book.value,chapter:+chapter.value,voice:voice.value}))}
+function generate(index){task('Идёт озвучка…',async()=>{
+ await save()
+ try{draw(await api('generate',{id:state.id,version:state.version,index}))}
+ catch(e){await open();throw e}
+})}
+async function loadBook(){const names=await api('chapters',{book:book.value});if(!names.length)throw Error('Книга без текста');options(chapter,names,true)}
+for(const el of [book,chapter,voice])el.onchange=()=>task('Подготовка главы…',async()=>{
+ const old=selection
+ try{await save();if(el===book)await loadBook();await open();scrollTo(0,0)}
+ catch(e){if(old){book.value=old[0];await loadBook();chapter.value=old[1];voice.value=old[2];if(state&&!dirty)draw(state)}throw e}
+})
+$('save').onclick=()=>task('Сохранение…',save)
+$('build').onclick=()=>generate()
+window.onbeforeunload=e=>{if(dirty||busy){e.preventDefault();e.returnValue=''}}
+task('Загрузка…',async()=>{const lib=await api('library');options(book,lib.books);options(voice,lib.voices);await loadBook();await open()})
+</script></html>

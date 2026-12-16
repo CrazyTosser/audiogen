@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.deps/
+.venv/
+.env
+.env.*
+/books/
+/models/
+/output/
+*.wav
+*.mp3
+*.m4b
+*.fb2
+!/demo.fb2
+*.sqlite*
