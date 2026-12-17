@@ -84,7 +84,7 @@ class Pipeline(unittest.TestCase):
 
     def test_plain(self):
         from prosody import fragments
-        self.assertEqual(list(fragments(["У́тро. Ёлка."], {"Утро":"У́тро"})), [("Утро. Ёлка.", 0)])
+        self.assertEqual(list(fragments(["У́тро. Ёлка."], {"Утро":"У́тро"})), [("У́тро. Ёлка.", 0)])
 
     def test_pauses(self):
         from audiogen import Title
@@ -118,3 +118,27 @@ class Pipeline(unittest.TestCase):
             samples, sr = neural.render_qwen("Утро!", "Ryan")
             self.assertEqual(synth.call_args.kwargs["text"], "Утро!")
             self.assertTrue(1.2 <= len(samples) / sr < 1.4)
+
+    def test_pronunciation_hints(self):
+        spoken, style = neural.narration_prompt("Из Кембриджа в Кэмбридж. За́мок и замо́к.")
+        self.assertEqual(spoken, "Из Кембриджа в Кэмбридж. Замок и замок.")
+        self.assertIn("Кембриджа: stress syllable 1", style)
+        self.assertIn("Кэмбридж: stress syllable 1", style)
+        self.assertIn("Замок: stress syllable 1", style)
+        self.assertIn("замок: stress syllable 2", style)
+        self.assertNotIn("\u0301", style)
+        self.assertIn("syllable 2", neural.narration_prompt("Кэмбри́дж")[1])
+
+    def test_consistent_style(self):
+        import numpy as np
+        with patch.object(neural, "model", create=True) as model:
+            model.generate_custom_voice.side_effect = [
+                ([np.ones(48000)],24000), ([np.ones(15000)],24000), ([np.ones(48000)],24000)]
+            neural.render_qwen("Утро", "Ryan")
+            neural.render_qwen("Начинался новый день.", "Ryan")
+            calls = model.generate_custom_voice.call_args_list
+            self.assertEqual(len(calls), 3)
+            for call in calls:
+                self.assertEqual(call.kwargs["instruct"], neural.STYLE)
+                self.assertEqual(call.kwargs["temperature"], .65)
+                self.assertTrue(call.kwargs["non_streaming_mode"])

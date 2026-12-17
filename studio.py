@@ -2,6 +2,8 @@ import json
 import io
 import re
 import tempfile
+import subprocess
+from urllib.parse import quote
 import zipfile
 import zlib
 import time
@@ -146,6 +148,62 @@ def load(folder):
     return json.loads((folder / "state.json").read_text(encoding="utf8"))
 
 
+def accent_file(book):
+    return OUT / "accents" / (sha256(book.encode()).hexdigest() + ".json")
+
+
+def accent_words(book):
+    path = accent_file(book)
+    return json.loads(path.read_text(encoding="utf8")) if path.exists() else {}
+
+
+def apply_accents(state):
+    words = accent_words(state["book"])
+    changed = False
+
+    def mark(match):
+        word = match[0]
+        entry = words.get(word.lower())
+        if not entry:
+            return word
+        pos = entry.index("\u0301")
+        return word[:pos] + "\u0301" + word[pos:]
+
+    for row in state["rows"]:
+        text = row["text"]
+        spoken = re.sub(r"(?<!\w)[а-яёА-ЯЁ\u0301\u0341]+(?!\w)", mark, text) if words else text
+        expected = spoken if spoken != text else None
+        if row.get("spoken") != expected:
+            changed = True
+            if expected:
+                row["spoken"] = expected
+            else:
+                row.pop("spoken", None)
+    return changed
+
+
+def edit_accent(state, data):
+    book = state["book"]
+    words = accent_words(book)
+    old = data.get("old", "")
+    value = data.get("word", "").strip()
+    if old and words.get(plain(old).lower()) != old:
+        raise ValueError("Запись изменилась. Откройте главу заново.")
+    if old:
+        del words[plain(old).lower()]
+    if value:
+        if len(value) > 100 or not re.fullmatch(r"[а-яё]*[аеёиоуыэюя]\u0301[а-яё]*", value, re.I):
+            raise ValueError('Введите одно слово с ударением, например Кэ́мбридж.')
+        words[plain(value).lower()] = value
+    elif not old:
+        raise ValueError("Введите слово.")
+    path = accent_file(book)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(words, ensure_ascii=False, indent=2), encoding="utf8")
+    tmp.replace(path)
+
+
 def save(folder, state):
     tmp = folder / "state.tmp"
     tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf8")
@@ -156,7 +214,7 @@ def save(folder, state):
 def recording(folder, i, row):
     slot = row.get("slot", i)
     # Keep the original cache key for rows using the chapter voice.
-    identity = row["text"].encode()
+    identity = row.get("spoken", row["text"]).encode()
     if row.get("speaker"):
         identity += b"\0" + row["speaker"].encode()
     return folder / f"{slot}-{sha256(identity).hexdigest()[:20]}.wav"
@@ -176,7 +234,7 @@ def view(folder, state):
     rows = [dict(row, audio=path.name if path.exists() else None)
             for i, row in enumerate(state["rows"]) for path in [recording(folder, i, row)]]
     public = {k: v for k, v in state.items() if k != "checkpoint"}
-    return dict(public, saved="checkpoint" in state, rows=rows, id=folder.name, active=folder.name in busy, jobs=progress.get(folder.name, {}).copy(),
+    return dict(public, accents=list(accent_words(state["book"]).values()), saved="checkpoint" in state, rows=rows, id=folder.name, active=folder.name in busy, jobs=progress.get(folder.name, {}).copy(),
                 error=errors.get(folder.name), compiled=(folder / "chapter.wav").exists())
 
 
@@ -228,6 +286,10 @@ def chapter_state(book, voice, n, rules, digest, prepare):
                     (folder / "chapter.wav").unlink(missing_ok=True)
             state["version"] += 1
             save(folder, state)
+        if key not in busy and apply_accents(state):
+            (folder / "chapter.wav").unlink(missing_ok=True)
+            state["version"] += 1
+            save(folder, state)
         return view(folder, state)
 
 
@@ -250,9 +312,9 @@ def generate(folder, voice, i, row):
             notify_queue()
         temp.unlink(missing_ok=True)
         if WINDOWS:
-            render([row["text"]], temp, voice, 1)
+            render([plain(row["text"])], temp, voice, 1)
         else:
-            pool.submit(neural.synthesize, row["text"], temp, voice).result()
+            pool.submit(neural.synthesize, row.get("spoken", row["text"]), temp, voice).result()
         with lock:
             if live(key, i, token):
                 temp.replace(path)
@@ -380,6 +442,15 @@ def api(action, data):
         if (key in busy and (not pending_runs[key] or batches[key]["cancelled"])) or data["version"] != state["version"]:
             raise ValueError("Глава занята или изменена. Обновите страницу.")
         rows = state["rows"]
+        if action == "accent":
+            if any(batch["book"] == state["book"] for batch in batches.values()):
+                raise ValueError("Дождитесь окончания озвучки этой книги.")
+            edit_accent(state, data)
+            if apply_accents(state):
+                (folder / "chapter.wav").unlink(missing_ok=True)
+            state["version"] += 1
+            save(folder, state)
+            return view(folder, state)
         if action == "clear-audio":
             if key in busy:
                 raise ValueError("Дождитесь окончания озвучки главы.")
@@ -420,6 +491,7 @@ def api(action, data):
                     if action == "switch":
                         state.setdefault("checkpoint", rows)
                     state["rows"] = replacement
+                    apply_accents(state)
                     (folder / "chapter.wav").unlink(missing_ok=True)
                     errors.pop(key, None)
             state["version"] += 1
@@ -443,7 +515,7 @@ def api(action, data):
             new[-1]["gap"] = 0
             if any(r.get("speaker", "") not in ["", *VOICES] for r in new):
                 raise ValueError("Неизвестный голос фрагмента.")
-            updated = [dict(text=plain(r["text"]), gap=r["gap"], slot=rows[i].get("slot", i),
+            updated = [dict(text=r["text"], gap=r["gap"], slot=rows[i].get("slot", i),
                             speaker=r.get("speaker", ""))
                        for i, r in enumerate(new)]
             if occupied and ("merge" in data or len(occupied) == len(rows) or any(
@@ -468,6 +540,7 @@ def api(action, data):
                 updated[start:end+1] = [dict(text=merged, gap=updated[end]["gap"],
                                              slot=updated[start]["slot"], speaker=updated[start]["speaker"])]
             state["rows"] = updated
+            apply_accents(state)
             if data.get("checkpoint"):
                 state["checkpoint"] = updated
         elif action not in ("generate", "enqueue"):
@@ -580,6 +653,19 @@ def snapshot():
                           jobs=progress[key].copy()) for key, b in batches.items()}
 
 
+def export_mp3(source, target, state):
+    from imageio_ffmpeg import get_ffmpeg_exe
+    log.debug("mp3.start id=%s", source.parent.name)
+    subprocess.run([
+        get_ffmpeg_exe(), "-nostdin", "-loglevel", "error", "-i", str(source),
+        "-vn", "-c:a", "libmp3lame", "-b:a", "128k",
+        "-metadata", f"album={Path(state['book']).stem}",
+        "-metadata", f"title=Глава {state['chapter']}",
+        "-metadata", f"track={state['chapter']}", str(target)
+    ], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    log.debug("mp3.done id=%s bytes=%d", source.parent.name, target.stat().st_size)
+
+
 class Handler(BaseHTTPRequestHandler):
     def stream_progress(self):
         self.close_connection = True
@@ -641,13 +727,39 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def download_chapter(self, folder):
+        source = folder / "chapter.wav"
+        if not source.is_file():
+            return self.send_error(404)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "chapter.mp3"
+            try:
+                state = load(folder)
+                export_mp3(source, target, state)
+            except (OSError, RuntimeError, subprocess.SubprocessError, ImportError):
+                log.exception("mp3.failed id=%s", folder.name)
+                return self.send("Не удалось создать MP3. Проверьте FFmpeg и журнал студии.".encode(),
+                                 "text/plain; charset=utf-8", 500)
+            name = f"{Path(state['book']).stem} - {state['chapter']:03d} - {state['voice']}.mp3"
+            with target.open("rb") as stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Content-Disposition",
+                                 f"attachment; filename=chapter.mp3; filename*=UTF-8''{quote(name)}")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(target.stat().st_size))
+                self.end_headers()
+                shutil.copyfileobj(stream, self.wfile)
+
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/progress":
             return self.stream_progress()
         if path == "/":
             return self.send(Path("studio.html").read_bytes(), "text/html; charset=utf-8")
-        if re.fullmatch(r"/[a-f0-9]{24}/(chapter|[0-9]+-[a-f0-9]{20})[.]wav", path):
+        if re.fullmatch(r"/[a-f0-9]{24}/chapter[.]mp3", path):
+            return self.download_chapter(OUT / path.split("/")[1])
+        if re.fullmatch(r"/[a-f0-9]{24}/[0-9]+-[a-f0-9]{20}[.]wav", path):
             file = OUT / path[1:]
             if file.is_file():
                 with file.open("rb") as stream:

@@ -20,7 +20,7 @@ class Editor(unittest.TestCase):
             sibling = data['rows'][1]['audio']
             data['rows'][0].update(text='Ра́ннее утро', gap=500)
             data = studio.api('save', data)
-            self.assertEqual(data['rows'][0]['text'], 'Раннее утро')
+            self.assertEqual(data['rows'][0]['text'], 'Ра́ннее утро')
             self.assertIsNone(data['rows'][0]['audio'])
             self.assertFalse(data['compiled'])
             self.assertEqual(data['rows'][1]['audio'], sibling)
@@ -446,3 +446,62 @@ print(json.dumps(studio.api('restore',state)))"""
             self.assertFalse(clean["compiled"])
             self.assertFalse(any(row["audio"] for row in clean["rows"]))
             self.assertEqual(studio.open_chapter(args)["rows"][0]["speaker"], studio.VOICES[1])
+
+    def test_mp3_download(self):
+        import threading
+        import subprocess
+        from http.client import HTTPConnection
+        from imageio_ffmpeg import get_ffmpeg_exe
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)):
+            data = studio.open_chapter(dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1))
+            source = Path(root) / data["id"] / "chapter.wav"
+            with wave.open(str(source), "wb") as wav:
+                wav.setparams((1, 2, 24000, 0, "NONE", ""))
+                wav.writeframes(bytes(48000))
+            with studio.ThreadingHTTPServer(("127.0.0.1", 0), studio.Handler) as server:
+                threading.Thread(target=server.handle_request, daemon=True).start()
+                client = HTTPConnection(*server.server_address, timeout=15)
+                try:
+                    client.request("GET", "/" + data["id"] + "/chapter.mp3?v=1")
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.getheader("Content-Type"), "audio/mpeg")
+                    self.assertIn("001", response.getheader("Content-Disposition"))
+                    content = response.read()
+                finally:
+                    client.close()
+            self.assertTrue(content.startswith(b"ID3"))
+            decoded = subprocess.check_output([get_ffmpeg_exe(), "-loglevel", "error", "-f", "mp3",
+                                               "-i", "pipe:0", "-f", "s16le", "pipe:1"], input=content)
+            self.assertAlmostEqual(len(decoded)/48000, 1, delta=.06)
+            self.assertTrue(source.exists())
+
+    def test_book_accent_panel(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)):
+            args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+            data = studio.open_chapter(args)
+            data["rows"][0]["gap"] = 321
+            data = studio.api("save", dict(data, checkpoint=True))
+            folder = Path(root) / data["id"]
+            for i, row in enumerate(data["rows"]):
+                studio.recording(folder, i, row).touch()
+            original = studio.open_chapter(args)
+            with self.assertRaises(ValueError):
+                studio.api("accent", dict(original, word="слово"))
+            updated = studio.api("accent", dict(original, word="у́тро"))
+            self.assertEqual(updated["id"], original["id"])
+            self.assertEqual(updated["rows"][0]["text"], "Утро")
+            self.assertEqual(updated["rows"][0]["spoken"], "У́тро")
+            self.assertEqual(updated["rows"][0]["gap"], 321)
+            self.assertIsNone(updated["rows"][0]["audio"])
+            self.assertEqual(updated["rows"][1]["audio"], original["rows"][1]["audio"])
+            second = studio.open_chapter(dict(args, voice=studio.VOICES[1]))
+            self.assertEqual(second["rows"][0]["spoken"], "У́тро")
+            edited = studio.api("accent", dict(updated, old="у́тро", word="утро́"))
+            self.assertEqual(edited["rows"][0]["spoken"], "Утро́")
+            edited["rows"][0]["text"] = "У́тро"
+            manual = studio.api("save", edited)
+            self.assertNotIn("spoken", manual["rows"][0])
+            cleared = studio.api("accent", dict(manual, old="утро́", word=""))
+            self.assertFalse(cleared["accents"])
+            self.assertTrue(cleared["saved"])
