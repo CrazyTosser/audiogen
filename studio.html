@@ -51,7 +51,7 @@ dialog form{display:grid;gap:9px}
 <main id="main"><nav><label>Книга<select id="book"></select></label><label>Глава<select id="chapter"></select></label><label>Голос<select id="voice"></select></label><button id="batch" style="align-self:end">Озвучить главы…</button><button id="add" class="primary">＋ Добавить FB2 / ZIP</button><input id="file" type="file" accept=".fb2,.fb2.zip,.zip" hidden></nav>
 <div id="batchReport" hidden role="status" class="line"><span class="push" id="batchText"></span><button aria-label="Закрыть отчёт" id="dismissReport">×</button></div>
 <section id="import" hidden aria-live="polite"><div class="line"><strong id="phase" class="push"></strong><span id="counts"></span></div><progress id="bar" aria-label="Обработка книги"></progress></section>
-<h1 id="heading">Подготовка текста…</h1><div class="line"><small id="stats" class="push"></small><a id="download" hidden download="chapter.wav">Скачать WAV ↓</a></div>
+<h1 id="heading">Подготовка текста…</h1><div class="line"><small id="stats" class="push"></small><button id="clearAudio" class="cancel">Очистить кеш озвучки</button><a id="download" hidden download="chapter.wav">Скачать WAV ↓</a></div>
 <div id="list"></div></main>
 <footer><span id="msg" role="status"></span><button class="cancel" id="stopChapter" hidden>Отменить главу</button><button id="merge" hidden>Объединить</button><button id="restore" hidden>Восстановить</button><button id="save">Сохранить главу</button><button class="primary" id="build">Собрать главу</button></footer>
 <dialog id="batchDialog" aria-labelledby="batchTitle">
@@ -72,7 +72,7 @@ dialog form{display:grid;gap:9px}
 <button value="reset">Сбросить до нормализованного текста</button>
 <button value="cancel">Отмена</button>
 </form></dialog>
-<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения"><span class="num"></span><small class="push"></small></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="cancel" hidden>Отменить</button><button class="gen"></button></div></article></template>
+<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения"><span class="num"></span><small class="push"></small></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label>Голос фрагмента<select class="speaker"></select></label><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="cancel" hidden>Отменить</button><button class="gen"></button></div></article></template>
 <script>
 const $=id=>document.getElementById(id), book=$('book'), chapter=$('chapter'), voice=$('voice')
 let state, dirty=false, busy=false, selection
@@ -98,13 +98,18 @@ function draw(s){
  s.rows.forEach((r,i)=>{
   const el=$('card').content.firstElementChild.cloneNode(true), q=x=>el.querySelector(x)
   const t=q('textarea'),g=q('input[type=number]'),a=q('audio'),btn=q('.gen')
+  const speaker=q('.speaker')
+  speaker.add(new Option('Как в главе · '+s.voice,''))
+  for(const opt of voice.options)if(opt.value!==s.voice||opt.value===r.speaker)speaker.add(new Option(opt.value,opt.value))
+  speaker.value=r.speaker||''
+  speaker.onchange=()=>t.oninput()
   q('.pick').setAttribute('aria-label','Выбрать фрагмент '+(i+1)+' для объединения')
   q('.pick').onchange=updateMerge
   q('.num').textContent='№ '+String(i+1).padStart(3,'0')
   t.value=r.text;t.setAttribute('aria-label','Текст фрагмента '+(i+1));g.value=r.gap;g.disabled=i===s.rows.length-1
   if(r.audio)a.src='/'+s.id+'/'+r.audio+'?v='+s.version
   const refresh=()=>{
-   const has=r.audio&&t.value===r.text
+   const has=r.audio&&t.value===r.text&&speaker.value===(r.speaker||"")
    a.hidden=!has;if(!has)a.pause()
    btn.textContent=has?'Переозвучить':'Озвучить'
    q('small').textContent=(has?'Готово':'Без записи')+' · '+t.value.length+'/240'
@@ -127,6 +132,7 @@ function draw(s){
 }
 function applyLocks(jobs){
  const stopping=batches?.[state.id]?.cancelled
+ $('clearAudio').disabled=state.active
  $('stopChapter').hidden=!state.active||stopping
  let locked=0
  Array.from($('list').children).forEach((el,i)=>{
@@ -134,6 +140,7 @@ function applyLocks(jobs){
   if(taken)locked++
   el.querySelector('.pick').disabled=state.active
   el.querySelector('textarea').disabled=taken
+  el.querySelector('.speaker').disabled=taken
   el.querySelector('input[type=number]').disabled=taken||i===state.rows.length-1
   el.querySelector('.gen').disabled=taken||!!stopping
   el.querySelector('.cancel').hidden=!taken
@@ -162,7 +169,7 @@ async function save(merge,checkpoint=false){
   if(checkpoint)draw(await api('checkpoint',{id:state.id,version:state.version}))
   return
  }
- const rows=Array.from(document.querySelectorAll('article'),el=>({text:el.querySelector('textarea').value,gap:el.querySelector('input[type=number]').valueAsNumber}))
+ const rows=Array.from(document.querySelectorAll('article'),el=>({speaker:el.querySelector('.speaker').value,text:el.querySelector('textarea').value,gap:el.querySelector('input[type=number]').valueAsNumber}))
  draw(await api('save',{id:state.id,version:state.version,rows,merge,checkpoint}))
 }
 async function open(){draw(await api('open',{book:book.value,chapter:+chapter.value,voice:voice.value}))}
@@ -183,7 +190,7 @@ function displayJobs(jobs){
     const row=state.rows[i],audio=card.querySelector('audio')
     row.audio=file
     audio.src='/'+state.id+'/'+file+'?v='+state.version
-    audio.hidden=card.querySelector('textarea').value!==row.text
+    audio.hidden=card.querySelector('textarea').value!==row.text||card.querySelector('.speaker').value!==(row.speaker||'')
     card.querySelector('.gen').textContent=audio.hidden?'Озвучить':'Переозвучить'
    }
    card.dataset.job=job
@@ -293,7 +300,7 @@ function renderQueue(){
   button.onclick=()=>jump(batch,index)
   const title=document.createElement('strong'),meta=document.createElement('small'),text=document.createElement('span')
   title.textContent=(job==='running'?'Озвучивается':'В очереди')+' · № '+(+index+1)
-  meta.textContent=batch.book+' · Глава '+batch.chapter+' · '+batch.voice
+  meta.textContent=batch.book+' · Глава '+batch.chapter+' · '+batch.speakers[index]
   text.textContent=batch.texts[index]
   const row=document.createElement('div'),remove=document.createElement('button')
   row.className='jobrow';remove.className='remove'
@@ -434,6 +441,15 @@ $('save').onclick=()=>task('Сохранение…',async()=>{
  await save(undefined,true)
  return 'Копия главы сохранена на диске'
 })
+$('clearAudio').onclick=()=>{
+ if(!confirm('Удалить все записи фрагментов и итоговый WAV главы '+chapter.value+' («'+book.value+'», основной голос '+voice.value+')? Текст, паузы и настройки голосов сохранятся. Отменить удаление нельзя.'))return
+ task('Очистка кеша…',async()=>{
+  await save()
+  for(const player of $('list').querySelectorAll('audio')){player.pause();player.removeAttribute('src');player.load()}
+  draw(await api('clear-audio',{id:state.id,version:state.version}))
+  return 'Кеш озвучки главы очищен'
+ })
+}
 $('restore').onclick=()=>{
  if(confirm('Заменить текущий текст, паузы и разбиение последней сохранённой копией главы?'))
   task('Восстановление…',async()=>{

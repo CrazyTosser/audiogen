@@ -155,7 +155,21 @@ def save(folder, state):
 
 def recording(folder, i, row):
     slot = row.get("slot", i)
-    return folder / f"{slot}-{sha256(row['text'].encode()).hexdigest()[:20]}.wav"
+    # Keep the original cache key for rows using the chapter voice.
+    identity = row["text"].encode()
+    if row.get("speaker"):
+        identity += b"\0" + row["speaker"].encode()
+    return folder / f"{slot}-{sha256(identity).hexdigest()[:20]}.wav"
+
+
+def clear_audio(folder, slot=None, keep=None):
+    removed = 0
+    for path in folder.glob("*.wav" if slot is None else f"{slot}-*.wav"):
+        if path == keep or not re.fullmatch(r"(chapter|assembly|[0-9]+-[a-f0-9]{20})[.]wav", path.name):
+            continue
+        path.unlink()
+        removed += 1
+    log.debug("audio.cleanup id=%s slot=%s removed=%d", folder.name, slot, removed)
 
 
 def view(folder, state):
@@ -242,6 +256,7 @@ def generate(folder, voice, i, row):
         with lock:
             if live(key, i, token):
                 temp.replace(path)
+                clear_audio(folder, row.get("slot", i), keep=path)
                 progress[key][i] = "done"
             else:
                 log.debug("job.discard id=%s fragment=%d", key, i+1)
@@ -365,6 +380,14 @@ def api(action, data):
         if (key in busy and (not pending_runs[key] or batches[key]["cancelled"])) or data["version"] != state["version"]:
             raise ValueError("Глава занята или изменена. Обновите страницу.")
         rows = state["rows"]
+        if action == "clear-audio":
+            if key in busy:
+                raise ValueError("Дождитесь окончания озвучки главы.")
+            clear_audio(folder)
+            errors.pop(key, None)
+            state["version"] += 1
+            save(folder, state)
+            return view(folder, state)
         if action in ("restore", "switch", "checkpoint"):
             if action == "checkpoint":
                 state["checkpoint"] = rows
@@ -418,9 +441,13 @@ def api(action, data):
                     and len(r["text"]) <= 240 and type(r["gap"]) == int and 0 <= r["gap"] <= 10000 for r in new):
                 raise ValueError("Введите от 1 до 240 символов и паузу от 0 до 10000 мс.")
             new[-1]["gap"] = 0
-            updated = [dict(text=plain(r["text"]), gap=r["gap"], slot=rows[i].get("slot", i))
+            if any(r.get("speaker", "") not in ["", *VOICES] for r in new):
+                raise ValueError("Неизвестный голос фрагмента.")
+            updated = [dict(text=plain(r["text"]), gap=r["gap"], slot=rows[i].get("slot", i),
+                            speaker=r.get("speaker", ""))
                        for i, r in enumerate(new)]
             if occupied and ("merge" in data or len(occupied) == len(rows) or any(
+                    updated[i]["speaker"] != rows[i].get("speaker", "") or
                     updated[i]["text"] != rows[i]["text"] or updated[i]["gap"] != rows[i]["gap"]
                     for i in occupied)):
                 raise ValueError("Нельзя менять занятые фрагменты или объединять строки во время озвучки.")
@@ -439,7 +466,7 @@ def api(action, data):
                 if len(merged) > 240:
                     raise ValueError(f"После объединения {len(merged)} символов. Максимум 240.")
                 updated[start:end+1] = [dict(text=merged, gap=updated[end]["gap"],
-                                             slot=updated[start]["slot"])]
+                                             slot=updated[start]["slot"], speaker=updated[start]["speaker"])]
             state["rows"] = updated
             if data.get("checkpoint"):
                 state["checkpoint"] = updated
@@ -463,11 +490,12 @@ def api(action, data):
         busy.add(key)
         pending_runs[key] = pending_runs.get(key, 0) + 1
         batch = batches.setdefault(key, dict(book=state["book"], chapter=state["chapter"],
-                                            voice=state["voice"], version=state["version"], texts={}, audio={}, tokens={}, cancelled=False))
+                                            voice=state["voice"], version=state["version"], texts={}, audio={}, tokens={}, speakers={}, cancelled=False))
         for i in selected:
             log.debug("job.queued id=%s run=%d fragment=%d", key, state["version"], i+1)
         batch["tokens"].update(dict.fromkeys(selected, state["version"]))
         log.debug("queue.add book=%s chapter=%d id=%s run=%d voice=%s fragments=%d", state["book"], state["chapter"], key, state["version"], state["voice"], len(selected))
+        batch["speakers"].update({i: rows[i].get("speaker") or state["voice"] for i in selected})
         batch["audio"].update({i: paths[i].name for i in selected})
         batch["texts"].update({i: rows[i]["text"][:85] for i in selected})
         notify_queue()
@@ -485,7 +513,7 @@ def process_chapter(folder, state, selected):
         with lock:
             selected = [i for i in selected if live(key, i, state["version"])]
         with ThreadPoolExecutor(2) as executor:
-            jobs = [executor.submit(tracked, folder, state["voice"], i, rows[i], state["version"])
+            jobs = [executor.submit(tracked, folder, rows[i].get("speaker") or state["voice"], i, rows[i], state["version"])
                     for i in selected]
             for job in jobs:
                 job.result()
@@ -548,7 +576,7 @@ def notify_queue():
 def snapshot():
     with lock:
         return {key: dict(book=b["book"], chapter=b["chapter"], voice=b["voice"], version=b["version"],
-                          cancelled=b["cancelled"], texts=b["texts"].copy(), audio=b["audio"].copy(),
+                          cancelled=b["cancelled"], speakers=b["speakers"].copy(), texts=b["texts"].copy(), audio=b["audio"].copy(),
                           jobs=progress[key].copy()) for key, b in batches.items()}
 
 
