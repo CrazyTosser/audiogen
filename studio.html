@@ -45,13 +45,41 @@ dialog form{display:grid;gap:9px}
 #chapterChoices input{width:18px;height:18px;flex-shrink:0;accent-color:#17604d}
 #batchReport{background:#edf8f1;border-radius:10px;padding:12px;margin-top:15px;overflow-wrap:anywhere}
 #batchInfo{overflow-wrap:anywhere}
+#lex{position:fixed;left:0;top:0;bottom:0;width:min(315px,94vw);background:#fff;z-index:8;padding:22px 18px;box-shadow:2px 0 15px #153e3614;overflow:auto}
+body.lexOpen{padding-left:315px}
+body.lexOpen footer{left:315px}
+#lex h2{font-size:19px;margin:0 auto 0 0}
+#lexBook{overflow-wrap:anywhere;color:#17604d;font-weight:600}
+#lex input{width:100%;margin:6px 0 10px;padding:10px;font-size:17px}
+#lex p{font-size:14px;line-height:1.45}
+#lex .line{gap:7px}
+#entries .line{padding:9px 0;border-bottom:1px solid #e6ebe4}
+#entries button:first-child{flex:1;min-width:0;overflow-wrap:anywhere;text-align:left;border:none;font:19px Georgia}
+#lexError{color:#ad322a}
+#lexToggle{background:transparent;color:white;border-color:#ffffff60}
+#lexToggle[aria-expanded=true]{background:#e2f1e4;color:#153e36}
+@media(max-width:980px){body.lexOpen{padding-left:0}body.lexOpen footer{left:0}#lex{box-shadow:4px 0 36px #10292242}}
 </style>
-<header><b>AudioGen</b><span> / Студия озвучки</span><details id="queue"><summary>Очередь <span id="count">…</span></summary>
+<aside id="lex" hidden>
+<div class="line"><h2>Словарь ударений</h2><button id="lexClose" aria-label="Скрыть словарь">×</button></div>
+<p id="lexBook"></p>
+<form id="lexForm">
+<label for="lexWord">Слово с ударением</label>
+<input id="lexWord" autocomplete="off" spellcheck="false" maxlength="100" placeholder="Кэ́мбридж" required>
+<small>Наберите кавычку после гласной: э&quot; → э́</small>
+<p class="line"><button class="primary" id="lexSubmit">Добавить</button><button type="button" id="lexCancel" hidden>Отмена</button></p>
+</form>
+<p id="lexError" role="status"></p>
+<label>Поиск по словарю<input id="lexSearch" type="search" placeholder="Найти слово"></label>
+<div id="entries"></div>
+<p class="muted">Нажмите на слово для правки. Словарь действует на все главы и голоса этой книги. Для каждой формы слова нужна отдельная запись.</p>
+</aside>
+<header><button id="lexToggle" aria-controls="lex" aria-expanded="false">☰ Словарь</button><b>AudioGen</b><span> / Студия озвучки</span><details id="queue"><summary>Очередь <span id="count">…</span></summary>
 <div id="panel"><div id="summary" role="status">Подключение…</div><div id="jobs"></div></div></details></header>
 <main id="main"><nav><label>Книга<select id="book"></select></label><label>Глава<select id="chapter"></select></label><label>Голос<select id="voice"></select></label><button id="batch" style="align-self:end">Озвучить главы…</button><button id="add" class="primary">＋ Добавить FB2 / ZIP</button><input id="file" type="file" accept=".fb2,.fb2.zip,.zip" hidden></nav>
 <div id="batchReport" hidden role="status" class="line"><span class="push" id="batchText"></span><button aria-label="Закрыть отчёт" id="dismissReport">×</button></div>
 <section id="import" hidden aria-live="polite"><div class="line"><strong id="phase" class="push"></strong><span id="counts"></span></div><progress id="bar" aria-label="Обработка книги"></progress></section>
-<h1 id="heading">Подготовка текста…</h1><div class="line"><small id="stats" class="push"></small><button id="clearAudio" class="cancel">Очистить кеш озвучки</button><a id="download" hidden download="chapter.wav">Скачать WAV ↓</a></div>
+<h1 id="heading">Подготовка текста…</h1><div class="line"><small id="stats" class="push"></small><button id="clearAudio" class="cancel">Очистить кеш озвучки</button><a id="download" hidden download>Скачать MP3 ↓</a></div>
 <div id="list"></div></main>
 <footer><span id="msg" role="status"></span><button class="cancel" id="stopChapter" hidden>Отменить главу</button><button id="merge" hidden>Объединить</button><button id="restore" hidden>Восстановить</button><button id="save">Сохранить главу</button><button class="primary" id="build">Собрать главу</button></footer>
 <dialog id="batchDialog" aria-labelledby="batchTitle">
@@ -72,7 +100,7 @@ dialog form{display:grid;gap:9px}
 <button value="reset">Сбросить до нормализованного текста</button>
 <button value="cancel">Отмена</button>
 </form></dialog>
-<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения"><span class="num"></span><small class="push"></small></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label>Голос фрагмента<select class="speaker"></select></label><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="cancel" hidden>Отменить</button><button class="gen"></button></div></article></template>
+<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения"><span class="num"></span><small class="push"></small><button class="accent" title="Поставьте курсор после ударной гласной. Повторное нажатие снимает знак.">а́ Ударение</button></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label>Голос фрагмента<select class="speaker"></select></label><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="cancel" hidden>Отменить</button><button class="gen"></button></div></article></template>
 <script>
 const $=id=>document.getElementById(id), book=$('book'), chapter=$('chapter'), voice=$('voice')
 let state, dirty=false, busy=false, selection
@@ -83,16 +111,77 @@ async function api(action,data={}){
 function status(text,error=false){$('msg').textContent=text;$('msg').style.color=error?'#ac332a':'#215847'}
 async function task(text,fn){
  if(busy)return
- busy=true;$('main').inert=true;$('main').ariaBusy='true';status(text)
+ busy=true;$('lexForm').inert=true;$('main').inert=true;$('main').ariaBusy='true';status(text)
  try{const message=await fn();status(message||state?.error|| (state?.active?'Озвучка в фоне · Другие фрагменты доступны':'Сохранено'),!!state?.error)}catch(e){status(e.message,true)}
- finally{busy=false;$('main').inert=false;$('main').ariaBusy='false';syncChapter()}
+ finally{busy=false;$('lexForm').inert=false;$('main').inert=false;$('main').ariaBusy='false';syncChapter()}
 }
 function options(el,arr,numeric=false){el.replaceChildren(...arr.map((t,i)=>new Option(numeric?(i+1)+' · '+t:t,numeric?i+1:t)))}
+function toggleLex(show){
+ $('lex').hidden=!show
+ document.body.classList.toggle('lexOpen',show)
+ $('lexToggle').setAttribute('aria-expanded',String(show))
+ try{localStorage.setItem('audiogen.lex',show?'1':'0')}catch{}
+}
+$('lexClose').onclick=()=>toggleLex(false)
+$('lexToggle').onclick=()=>toggleLex($('lex').hidden)
+try{toggleLex(localStorage.getItem('audiogen.lex')==='1')}catch{}
+function autoAccent(input){
+ const value=input.value
+ const converted=value.replace(/([аеёиоуыэюя])"/gi,'$1\u0301')
+ if(converted!==value){
+  const start=input.selectionStart,end=input.selectionEnd
+  input.value=converted
+  input.setSelectionRange(start,end)
+ }
+}
+$('lexWord').oninput=e=>autoAccent(e.target)
+let editingWord=''
+function editWord(word=''){
+ editingWord=word
+ $('lexWord').value=word
+ $('lexSubmit').textContent=word?'Сохранить':'Добавить'
+ $('lexCancel').hidden=!word
+ $('lexError').textContent=''
+ if(word)$('lexWord').focus()
+}
+function renderLex(){
+ if(!state)return
+ const fold=s=>s.toLowerCase().replace(/\u0301/g,'')
+ const search=fold($('lexSearch').value)
+ const words=state.accents.filter(w=>fold(w).includes(search)).sort((a,b)=>a.localeCompare(b,'ru'))
+ $('lexBook').textContent=state.book+' · '+state.accents.length
+ const list=$('entries')
+ list.replaceChildren()
+ if(!words.length)list.textContent=search?'Ничего не найдено':'Словарь пока пуст'
+ for(const word of words){
+  const row=document.createElement('div'),edit=document.createElement('button'),remove=document.createElement('button')
+  row.className='line';edit.textContent=word;edit.onclick=()=>editWord(word)
+  remove.textContent='×';remove.setAttribute('aria-label','Удалить '+word)
+  remove.onclick=()=>{if(confirm('Удалить «'+word+'» из словаря?'))changeWord(word,'')}
+  row.append(edit,remove);list.append(row)
+ }
+}
+function changeWord(old,word){
+ if(!state||busy)return
+ task('Сохранение словаря…',async()=>{
+  try{
+   await save()
+   const next=await api('accent',{id:state.id,version:state.version,old,word})
+   editWord();$('lexSearch').value=''
+   draw(next);$('lexWord').focus()
+   return 'Словарь сохранён'
+  }catch(e){$('lexError').textContent=e.message;throw e}
+ })
+}
+$('lexForm').onsubmit=e=>{e.preventDefault();changeWord(editingWord,$('lexWord').value.trim())}
+$('lexCancel').onclick=()=>editWord()
+$('lexSearch').oninput=renderLex
 function draw(s){
- state=s;dirty=false
+ if(state?.book!==s.book){editWord();$("lexSearch").value=""}
+ state=s;dirty=false;renderLex()
  $('heading').textContent=chapter.selectedOptions[0].text
  $('stats').textContent='Готово '+s.rows.filter(r=>r.audio).length+' из '+s.rows.length
- $('download').hidden=!s.compiled;$('download').href='/'+s.id+'/chapter.wav?v='+s.version
+ $('download').hidden=!s.compiled;$('download').href='/'+s.id+'/chapter.mp3?v='+s.version
  $('build').textContent=s.rows.every(r=>r.audio)?'Собрать главу':'Озвучить и собрать'
  $('list').replaceChildren()
  s.rows.forEach((r,i)=>{
@@ -114,11 +203,33 @@ function draw(s){
    btn.textContent=has?'Переозвучить':'Озвучить'
    q('small').textContent=(has?'Готово':'Без записи')+' · '+t.value.length+'/240'
   }
+  if(r.spoken){
+   const note=document.createElement('small')
+   note.textContent='По словарю · '+r.spoken
+   t.after(note)
+   t.addEventListener('input',()=>note.hidden=t.value!==r.text)
+  }
   refresh()
   t.oninput=g.oninput=()=>{
-   const clean=t.value.replace(/[\u0301\u0341]/g,'')
-   if(clean!==t.value)t.value=clean
+   autoAccent(t)
    dirty=true;$('download').hidden=true;status('Есть несохранённые правки');refresh()}
+  q('.accent').onclick=()=>{
+   const value=t.value
+   let end=t.selectionEnd
+   if(value[end-1]==='\u0301')end--
+   if(!/[аеёиоуыэюя]/i.test(value[end-1]||'')){
+    t.focus();return status('Поставьте курсор сразу после ударной гласной',true)
+   }
+   const start=end-value.slice(0,end).match(/[а-яё\u0301]*$/i)[0].length
+   const stop=end+value.slice(end).match(/^[а-яё\u0301]*/i)[0].length
+   const left=value.slice(start,end).replace(/\u0301/g,'')
+   const right=value.slice(end,stop).replace(/\u0301/g,'')
+   const mark=value[end]==='\u0301'?'':'\u0301'
+   if(value.length-stop+start+left.length+mark.length+right.length>240)return status('Достигнут лимит символов',true)
+   t.setRangeText(left+mark+right,start,stop)
+   const pos=start+left.length+mark.length
+   t.focus();t.setSelectionRange(pos,pos);t.oninput()
+  }
   btn.onclick=()=>generate(i)
   q(".cancel").onclick=()=>cancelJob(state.id,i)
   $('list').append(el)
@@ -141,6 +252,7 @@ function applyLocks(jobs){
   el.querySelector('.pick').disabled=state.active
   el.querySelector('textarea').disabled=taken
   el.querySelector('.speaker').disabled=taken
+  el.querySelector('.accent').disabled=taken
   el.querySelector('input[type=number]').disabled=taken||i===state.rows.length-1
   el.querySelector('.gen').disabled=taken||!!stopping
   el.querySelector('.cancel').hidden=!taken

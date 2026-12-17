@@ -28,7 +28,14 @@ from audiogen import chapters
 
 MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
 WEIGHTS = Path("/models/qwen")
-STYLE = "Read as a calm audiobook narrator, with clear diction and natural pauses."
+STYLE = (
+    "Continue reading the same Russian audiobook in a steady, neutral narrative voice. "
+    "Maintain the same pitch range, timbre, volume and moderate speaking rate throughout. "
+    "Use clear diction, restrained expression and natural sentence intonation. "
+    "Keep vowels brief, including in short phrases. Do not dramatize or sing."
+)
+SAMPLING = dict(temperature=0.65, top_p=0.9, subtalker_temperature=0.7,
+                subtalker_top_p=0.9, non_streaming_mode=True)
 
 
 def initialize(index):
@@ -43,12 +50,32 @@ def initialize(index):
     log.debug("model.ready gpu=%s", index)
 
 
-SHORT_STYLE = "Say this short Russian phrase once, at a natural conversational pace. Keep vowels brief and finish promptly."
+def narration_prompt(text):
+    # Accent marks are editor metadata, never part of the spoken input.
+    hints = []
+    for match in re.finditer(r"[а-яёА-ЯЁ\u0301\u0341]+", text):
+        marked = match[0].replace("\u0341", "\u0301")
+        word = plain(marked)
+        if "\u0301" in marked:
+            pos = marked.index("\u0301") - 1
+        elif re.fullmatch(r"к[эе]мбридж(?:а|у|е|ем|ом|ский|ская|ское|ского|ском|ские|ских)?", word, re.I):
+            pos = 1
+        else:
+            continue
+        if pos < 0 or word[pos].lower() not in "аеёиоуыэюя":
+            continue
+        syllable = len(re.findall("[аеёиоуыэюя]", word[:pos+1], re.I))
+        cue = word[:pos].lower() + word[pos].upper() + word[pos+1:].lower()
+        hints.append(f"{word}: stress syllable {syllable} ({cue})")
+    style = STYLE
+    if hints:
+        style += " Russian lexical stress in reading order, without extra emphasis: " + "; ".join(hints) + "."
+    return plain(text).strip(), style
 
 
 def render_qwen(text, speaker, job=""):
     import numpy as np
-    text = plain(text).strip()
+    text, style = narration_prompt(text)
     syllables = len(re.findall("[аеёиоуыэюя]", text, re.I))
     short = 1 <= syllables <= 4 and len(text.split()) <= 3 and len(text) <= 24
     if short and text[-1].isalnum():
@@ -56,12 +83,9 @@ def render_qwen(text, speaker, job=""):
     target = .20 + .24 * syllables
     best = None
     for attempt in range(3 if short else 1):
-        style = SHORT_STYLE if short else STYLE
-        if attempt:
-            style += " Speak briskly, without elongating the word."
         log.debug("tts.attempt job=%s attempt=%d short=%s", job, attempt+1, short)
         audio, rate = model.generate_custom_voice(
-            text=text, language="Russian", speaker=speaker, instruct=style)
+            text=text, language="Russian", speaker=speaker, instruct=style, **SAMPLING)
         samples = audio[0]
         log.debug("tts.output job=%s samples=%d rate=%d", job, samples.size, rate)
         if not samples.size or not np.isfinite(samples).all():
@@ -162,7 +186,7 @@ def run(book, speaker, output, pauses=None):
     revision = (WEIGHTS / "revision.txt").read_text().strip()
     version = b"".join(Path(__file__).with_name(f).read_bytes()
                        for f in ("audiogen.py", "preparation.py", "prosody.py"))
-    key = sha256(book.read_bytes() + version + repr((revision, speaker, STYLE, SHORT_STYLE, rules)).encode()).hexdigest()[:12]
+    key = sha256(book.read_bytes() + version + repr((revision, speaker, STYLE, SAMPLING, rules)).encode()).hexdigest()[:12]
     dest = output / f"{book.stem}_{speaker}_{key}"
     cache = dest / "parts"
     cache.mkdir(parents=True, exist_ok=True)

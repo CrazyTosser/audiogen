@@ -24,7 +24,7 @@ def fragments(lines, rules, pauses=None, on_line=None):
                 else:
                     gap = "paragraph"
                 yield last, timings[gap]
-            previous = plain(text), kind
+            previous = text, kind
         if on_line:
             on_line()
     if previous:

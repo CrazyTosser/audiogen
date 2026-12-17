@@ -3,3 +3,4 @@ pymorphy3==2.0.6
 pymorphy3-dicts-ru==2.4.417150.4580142
 razdel==0.5.0
 websockets>=15,<18
+imageio-ffmpeg==0.6.0
