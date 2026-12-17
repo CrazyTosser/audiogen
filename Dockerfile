@@ -8,7 +8,7 @@ RUN pip install --no-cache-dir -r requirements-text.txt
 COPY audiogen.py neural.py preparation.py prosody.py studio.py studio.html ./
 COPY studio_app/ ./studio_app/
 COPY static/*.css static/*.js static/vue.LICENSE ./static/
-COPY static/components/*.js ./static/components/
+COPY static/components/*.js static/components/*.css ./static/components/
 ENTRYPOINT ["python","-u","neural.py"]
 
 

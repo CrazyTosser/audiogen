@@ -8,7 +8,7 @@ import VoiceDialog from './VoiceDialog.js'
 export default {
   name: 'LibraryPanel',
   template: /* html */ `
-    <nav>
+    <nav class="line library-nav">
       <label>
         Книга
         <select id="book" v-model="model.book" @change="navigate('book')">

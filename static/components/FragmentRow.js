@@ -50,7 +50,7 @@ const labels = {
 export default {
   name: 'FragmentRow',
   template: /* html */ `
-    <article ref="card" :class="{playing:model.playing===i}" :data-job="state.jobs?.[i]">
+    <article class="fragment-row" ref="card" :class="{playing:model.playing===i}" :data-job="state.jobs?.[i]">
       <div class="line">
         <input
           class="pick"

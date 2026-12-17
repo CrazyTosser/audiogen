@@ -8,8 +8,8 @@ import { computed, onUnmounted } from '../vue.js'
 export default {
   name: 'EditorControls',
   template: /* html */ `
-    <footer>
-      <span id="msg" role="status" :style="{color:model.error?'#ac332a':'#215847'}">
+    <footer class="line editor-controls">
+      <span id="msg" class="push" role="status" :class="{error:model.error}">
         {{model.message}}
       </span>
       <button id="listen" :hidden="chosen.length<2" @click="listen">

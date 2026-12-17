@@ -46,6 +46,11 @@ class Editor(unittest.TestCase):
                     self.assertEqual(mime, "text/javascript")
                     self.assertIn("template:", source)
                     self.assertNotIn("template: '#", source)
+                    stylesheet = f"/static/components/{component}.css"
+                    self.assertIn(f'href="{stylesheet}"', page)
+                    mime, styles = get(stylesheet)
+                    self.assertEqual(mime, "text/css")
+                    self.assertTrue(styles.strip())
                 import base64
                 import hashlib
                 mime, fallback = get("/static/vue-3.5.13.global.prod.js")

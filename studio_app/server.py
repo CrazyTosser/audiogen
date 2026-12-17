@@ -28,6 +28,10 @@ ASSETS = {
     "/": (APP_DIR / "studio.html", "text/html"),
     "/static/studio.css": (STATIC_DIR / "studio.css", "text/css"),
     **{
+        f"/static/components/{file.name}": (file, "text/css")
+        for file in (STATIC_DIR / "components").glob("*.css")
+    },
+    **{
         f"/static/{file.relative_to(STATIC_DIR).as_posix()}": (file, "text/javascript")
         for pattern in ("*.js", "components/*.js")
         for file in STATIC_DIR.glob(pattern)

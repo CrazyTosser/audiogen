@@ -6,7 +6,7 @@ import { cancelJob, items, summary } from '../queue.js'
 export default {
   name: 'QueuePanel',
   template: /* html */ `
-    <header>
+    <header class="line queue-header">
       <button
         id="lexToggle"
         aria-controls="lex"
@@ -32,7 +32,7 @@ export default {
           <div id="jobs">
             <template v-if="model.queueOpen">
               <template v-for="(batch,id) in model.batches" :key="id">
-                <button v-if="!batch.cancelled" class="stop" @click="cancelJob(id)">
+                <button v-if="!batch.cancelled" class="cancel stop" @click="cancelJob(id)">
                   Отменить главу {{batch.chapter}} · {{batch.book}} · {{batch.voice}}
                 </button>
               </template>
@@ -42,7 +42,7 @@ export default {
                   <small>{{batch.book}} · Глава {{batch.chapter}} · {{batch.speakers[index]}}</small>
                   <span>{{batch.texts[index]}}</span>
                 </button>
-                <button class="remove" @click="cancelJob(id,+index)">
+                <button class="cancel remove" @click="cancelJob(id,+index)">
                   {{job==='running'?'Отменить':'Снять'}}
                 </button>
               </div>

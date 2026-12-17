@@ -13,6 +13,11 @@ from studio_app import server, settings
 @unittest.skipUnless(os.getenv("AUDIOGEN_CHROME"), "Set AUDIOGEN_CHROME to the Chrome executable")
 class StudioUI(unittest.TestCase):
     def test_components(self):
+        for width in (1280, 800):
+            with self.subTest(width=width):
+                self.run_studio(width)
+
+    def run_studio(self, width):
         finished = threading.Event()
 
         class BrowserHandler(server.Handler):
@@ -47,6 +52,7 @@ class StudioUI(unittest.TestCase):
                     result = subprocess.run([
                         os.environ["AUDIOGEN_CHROME"], "--headless", "--no-first-run",
                         "--disable-background-networking", "--disable-gpu",
+                        f"--window-size={width},900",
                         f"--user-data-dir={root / 'profile'}",
                         "--dump-dom", f"http://127.0.0.1:{http.server_port}/",
                     ], capture_output=True, timeout=30, check=True)

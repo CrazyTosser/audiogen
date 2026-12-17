@@ -31,9 +31,16 @@ async function run() {
   const tick = Vue.nextTick
   const rows = () => document.querySelectorAll('article')
   check(rows().length === 2, 'Demo chapter')
+  const footer = document.querySelector('footer')
+  check(getComputedStyle(footer).position === 'fixed', 'Editor controls stylesheet')
+  check(getComputedStyle(get('batchReport')).display === 'none', 'Hidden report')
+  check(getComputedStyle(rows()[0]).borderRadius === '14px', 'Fragment stylesheet')
   get('lexToggle').click()
   await tick()
   check(!get('lex').hidden, 'Dictionary visibility')
+  const sidebar = get('lex').getBoundingClientRect()
+  const offset = matchMedia('(min-width: 981px)').matches ? sidebar.width : 0
+  check(sidebar.width > 0 && footer.getBoundingClientRect().left === offset, 'Sidebar layout')
   const t = document.querySelector('textarea')
   t.value = 'замок'
   t.dispatchEvent(new Event('input'))
@@ -53,6 +60,7 @@ async function run() {
   await tick()
   await tick()
   check(get('batchDialog').open, 'Batch dialog')
+  check(footer.getBoundingClientRect().left === 0, 'Sidebar closed')
   get('noChapters').click()
   await tick()
   check(get('selectedChapters').disabled, 'Batch selection')
