@@ -64,7 +64,21 @@ body.lexOpen footer{left:315px}
 #sections [aria-pressed=true]{background:#17604d;color:white}
 #lexScope{width:100%;margin-top:5px}
 #entries small{display:block;color:#946313;font:12px system-ui}
+#wordMenu{position:fixed;z-index:20;width:min(295px,95vw);max-height:95vh;overflow:auto;background:white;border:1px solid #d5dad3;border-radius:12px;padding:8px;box-shadow:0 10px 40px #10292233}
+#wordMenu strong{display:block;overflow-wrap:anywhere;padding:7px 10px}
+#wordMenu button{display:block;width:100%;border:0;text-align:left;padding:9px 10px;font-size:14px}
+#wordMenu button:focus-visible{background:#e2f1e4}
+#stressChoices{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}
+#stressChoices button{padding:5px 9px;font-size:17px}
+#stressChoices button[aria-pressed=true]{background:#17604d;color:white}
 </style>
+<div id="wordMenu" hidden role="group" aria-labelledby="selectedWord">
+<strong id="selectedWord"></strong>
+<button data-scope="book" data-kind="stress">Ударение · Эта книга</button>
+<button data-scope="book" data-kind="pronunciation">Произношение · Эта книга</button>
+<button data-scope="global" data-kind="stress">Ударение · Все книги</button>
+<button data-scope="global" data-kind="pronunciation">Произношение · Все книги</button>
+</div>
 <aside id="lex" hidden>
 <div class="line"><h2>Словари</h2><button id="lexClose" aria-label="Скрыть словарь">×</button></div>
 <form id="lexForm">
@@ -74,6 +88,7 @@ body.lexOpen footer{left:315px}
 <label id="sourceLabel" hidden>Слово в тексте<input id="lexSource" maxlength="100" placeholder="солнце" autocomplete="off"></label>
 <label id="wordLabel" for="lexWord">Слово с ударением</label>
 <input id="lexWord" autocomplete="off" spellcheck="false" maxlength="100" placeholder="Кэ́мбридж" required>
+<div id="stressChoices" aria-label="Выберите ударную гласную"></div>
 <small>Наберите кавычку после гласной: э&quot; → э́</small>
 <p class="line"><button class="primary" id="lexSubmit">Добавить</button><button type="button" id="lexCancel" hidden>Отмена</button></p>
 </form>
@@ -142,7 +157,21 @@ function autoAccent(input){
   input.setSelectionRange(start,end)
  }
 }
-$('lexWord').oninput=e=>autoAccent(e.target)
+function stressChoices(){
+ const input=$('lexWord'),list=$('stressChoices')
+ list.replaceChildren()
+ const base=input.value.replace(/[\u0301\u0341]/g,'')
+ if(section!=='stress'||!/^[а-яё]+$/i.test(base))return
+ for(const m of base.matchAll(/[аеёиоуыэюя]/gi)){
+  const end=m.index+1,word=base.slice(0,end)+'\u0301'+base.slice(end)
+  const button=document.createElement('button')
+  button.type='button';button.textContent=word
+  button.setAttribute('aria-pressed',String(input.value===word))
+  button.onclick=()=>{input.value=word;stressChoices();input.focus()}
+  list.append(button)
+ }
+}
+$('lexWord').oninput=e=>{autoAccent(e.target);stressChoices()}
 let editingWord='',editingKey='',section='stress'
 function editWord(word='',key=''){
  editingWord=word;editingKey=key
@@ -152,7 +181,7 @@ function editWord(word='',key=''){
  $('lexSource').value=pronunciation?key:''
  $('wordLabel').textContent=pronunciation?'Как произносить':'Слово с ударением'
  $('lexWord').placeholder=pronunciation?'со́нце':'Кэ́мбридж'
- $('lexWord').value=word
+ $('lexWord').value=word;stressChoices()
  $('lexSubmit').textContent=word?'Сохранить':'Добавить'
  $('lexCancel').hidden=!word
  $('lexError').textContent=''
@@ -165,6 +194,71 @@ function switchSection(next){
 }
 $('lexScope').onchange=()=>switchSection(section)
 for(const name of ['stress','pronunciation'])$(name).onclick=()=>switchSection(name)
+const wordMenu=$('wordMenu')
+let wordTarget=null
+function selectedRussianWord(input){
+ const {value,selectionStart:start,selectionEnd:end}=input
+ if(start===end)return ''
+ const part=value.slice(start,end)
+ const match=part.match(/^[^\p{L}\p{N}\p{M}]*([а-яё\u0301\u0341]+)[^\p{L}\p{N}\p{M}]*$/iu)
+ if(!match||!/[а-яё]/i.test(match[1]))return ''
+ const left=start+part.indexOf(match[1]),right=left+match[1].length
+ if(/[\p{L}\p{N}]/u.test((value[left-1]||'')+(value[right]||'')))return ''
+ return match[1].replace(/\u0341/g,'\u0301')
+}
+function closeWordMenu(){
+ wordMenu.hidden=true;wordTarget=null
+}
+$('list').addEventListener('contextmenu',e=>{
+ closeWordMenu()
+ if(busy||e.shiftKey||e.target.tagName!=='TEXTAREA')return
+ const word=selectedRussianWord(e.target)
+ if(!word)return
+ e.preventDefault()
+ wordTarget={word,input:e.target,id:state.id}
+ $('selectedWord').textContent='«'+word+'»'
+ wordMenu.hidden=false
+ const rect=e.target.getBoundingClientRect()
+ const x=e.clientX||rect.left,y=e.clientY||rect.top
+ wordMenu.style.left=Math.max(0,Math.min(x,innerWidth-wordMenu.offsetWidth-6))+'px'
+ wordMenu.style.top=Math.max(0,Math.min(y,innerHeight-wordMenu.offsetHeight-6))+'px'
+ wordMenu.querySelector('button').focus({preventScroll:true})
+})
+wordMenu.onclick=e=>{
+ const button=e.target.closest('button')
+ if(!button||!wordTarget)return
+ const {word,id}=wordTarget
+ closeWordMenu()
+ if(state.id!==id||busy)return
+ const {scope,kind}=button.dataset
+ const source=word.replace(/\u0301/g,''),key=source.toLowerCase()
+ const existing=state.lexicons[scope][kind][key]
+ toggleLex(true)
+ $('lexScope').value=scope
+ switchSection(kind)
+ editWord(existing||'',key)
+ if(!existing){
+  $('lexSource').value=kind==='pronunciation'?source:''
+  $('lexWord').value=word
+  $('lexCancel').hidden=false
+  stressChoices()
+ }
+ $('lexWord').focus()
+ if(kind==='pronunciation')$('lexWord').select()
+}
+document.addEventListener('pointerdown',e=>{if(!wordMenu.contains(e.target))closeWordMenu()})
+document.addEventListener('keydown',e=>{
+ if(wordMenu.hidden)return
+ if(e.key==='Escape'){wordTarget.input.focus({preventScroll:true});closeWordMenu()}
+ if(e.key==='Tab')closeWordMenu()
+ if(['ArrowDown','ArrowUp'].includes(e.key)){
+  e.preventDefault()
+  const items=Array.from(wordMenu.querySelectorAll('button'))
+  items[(items.indexOf(document.activeElement)+(e.key==='ArrowDown'?1:-1)+items.length)%items.length].focus()
+ }
+})
+window.addEventListener('resize',closeWordMenu)
+window.addEventListener('scroll',closeWordMenu)
 function renderLex(){
  if(!state)return
  const fold=s=>s.toLowerCase().replace(/\u0301/g,'')
@@ -210,6 +304,7 @@ $('lexForm').onsubmit=e=>{
 $('lexCancel').onclick=()=>editWord()
 $('lexSearch').oninput=renderLex
 function draw(s){
+ closeWordMenu()
  if(state?.book!==s.book){editWord();$("lexSearch").value=""}
  state=s;dirty=false;renderLex()
  $('heading').textContent=chapter.selectedOptions[0].text
@@ -228,6 +323,7 @@ function draw(s){
   q('.pick').setAttribute('aria-label','Выбрать фрагмент '+(i+1)+' для объединения')
   q('.pick').onchange=updateMerge
   q('.num').textContent='№ '+String(i+1).padStart(3,'0')
+  t.title='Выделите слово и нажмите правую кнопку мыши, чтобы добавить его в словарь'
   t.value=r.text;t.setAttribute('aria-label','Текст фрагмента '+(i+1));g.value=r.gap;g.disabled=i===s.rows.length-1
   if(r.audio)a.src='/'+s.id+'/'+r.audio+'?v='+s.version
   const refresh=()=>{
