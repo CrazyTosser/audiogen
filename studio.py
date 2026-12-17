@@ -390,6 +390,110 @@ def tracked(folder, voice, i, row, token):
             notify_queue()
 
 
+def take_groups(state, selected):
+    groups = []
+    rows = state["rows"]
+    for i in selected:
+        row = rows[i]
+        if groups:
+            group = groups[-1]
+            prev = rows[group[-1]]
+            if (i == group[-1]+1 and len(group) < 4
+                    and (row.get("speaker") or state["voice"]) == (prev.get("speaker") or state["voice"])
+                    and len(neural.continuous_text([rows[j].get("spoken", rows[j]["text"])
+                                                  for j in group + [i]])) <= 480):
+                group.append(i)
+                continue
+        groups.append([i])
+    return groups
+
+
+def run_take(folder, state, indices, strict):
+    if len(indices) > 1:
+        try:
+            return continuous_take(folder, state, indices)
+        except SplitError:
+            if strict:
+                raise
+            log.debug("continuous.fallback id=%s fragments=%s", folder.name, indices)
+    for i in indices:
+        row = state["rows"][i]
+        tracked(folder, row.get("speaker") or state["voice"], i, row, state["version"])
+
+
+class SplitError(ValueError):
+    pass
+
+
+def continuous_take(folder, state, indices):
+    key, token = folder.name, state["version"]
+    rows = state["rows"]
+    voice = rows[indices[0]].get("speaker") or state["voice"]
+    texts = [rows[i].get("spoken", rows[i]["text"]) for i in indices]
+    pool = workers.get()
+    try:
+        with lock:
+            if not all(live(key, i, token) for i in indices):
+                return
+            progress[key].update(dict.fromkeys(indices, "running"))
+            notify_queue()
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            take = Path(tmp) / "take.wav"
+            text = neural.continuous_text(texts)
+            log.debug("continuous.start id=%s fragments=%s voice=%s", key, indices, voice)
+            if WINDOWS:
+                render([plain(text)], take, voice, 1)
+            else:
+                pool.submit(neural.synthesize, text, take, voice).result()
+            files = [recording(folder, i, rows[i]) for i in indices]
+            staged = [Path(tmp) / path.name for path in files]
+            try:
+                neural.split_take(take, texts, staged)
+            except ValueError as exc:
+                raise SplitError(str(exc)) from exc
+            with lock:
+                if not all(live(key, i, token) for i in indices):
+                    return
+                backups = {}
+                written = []
+                try:
+                    for part, dest in zip(staged, files):
+                        if dest.exists():
+                            backup = part.with_suffix(".bak")
+                            shutil.copyfile(dest, backup)
+                            backups[dest] = backup
+                        part.replace(dest)
+                        written.append(dest)
+                except OSError:
+                    for dest in written:
+                        if dest in backups:
+                            backups[dest].replace(dest)
+                        else:
+                            dest.unlink(missing_ok=True)
+                    raise
+                for i, dest in zip(indices, files):
+                    clear_audio(folder, rows[i].get("slot", i), keep=dest)
+                    progress[key][i] = "done"
+                (folder / "chapter.wav").unlink(missing_ok=True)
+                notify_queue()
+    except SplitError:
+        with lock:
+            if not all(live(key, i, token) for i in indices):
+                return
+            progress[key].update(dict.fromkeys(indices, "queued"))
+            notify_queue()
+        raise
+    except Exception:
+        with lock:
+            if not all(live(key, i, token) for i in indices):
+                return
+            progress[key].update(dict.fromkeys(indices, "failed"))
+            notify_queue()
+        raise
+    finally:
+        workers.put(pool)
+
+
 def cancel(key, data):
     batch = batches.get(key)
     if not batch or batch["version"] != data["version"]:
@@ -399,7 +503,7 @@ def cancel(key, data):
         batch["cancelled"] = True
         targets = list(progress[key])
     elif type(index) is int and progress[key].get(index) in ("queued", "running"):
-        targets = [index]
+        targets = next((g for g in batch["groups"] if index in g), [index])
     else:
         raise ValueError("Фрагмент уже не в очереди.")
     for i in targets:
@@ -443,7 +547,7 @@ def enqueue_book(data):
                 elif current["compiled"]:
                     result["ready"].append(n)
                 else:
-                    api("enqueue", dict(id=current["id"], version=current["version"]))
+                    api("enqueue", dict(id=current["id"], version=current["version"], continuous=data.get("continuous", False)))
                     result["queued"].append(n)
         except Exception as exc:
             log.exception("batch.failed book=%s chapter=%d", book.name, n)
@@ -535,7 +639,19 @@ def api(action, data):
             return view(folder, state)
         occupied = {i for i, job in progress.get(key, {}).items() if job in ("queued", "running")}
         index = data.get("index")
+        group = data.get("group") if action in ("generate", "enqueue") else None
+        if group is not None:
+            if (index is not None or not isinstance(group, list) or not 2 <= len(group) <= 4
+                    or not all(type(i) is int and 0 <= i < len(rows) for i in group)
+                    or any(b != a+1 for a, b in zip(group, group[1:]))):
+                raise ValueError("Выберите от двух до четырёх соседних строк.")
+            if len({rows[i].get("speaker") or state["voice"] for i in group}) != 1:
+                raise ValueError("Выберите фрагменты с одним голосом.")
+            if len(neural.continuous_text([rows[i].get("spoken", rows[i]["text"]) for i in group])) > 480:
+                raise ValueError("Для одного дубля выберите до 480 символов.")
         if action in ("generate", "enqueue"):
+            if key in busy and any(index in g for g in batches[key]["groups"]):
+                raise ValueError("Дождитесь окончания общего дубля.")
             if index is not None and (type(index) != int or not 0 <= index < len(rows)):
                 raise ValueError("Неверный номер фрагмента.")
             if index in occupied or (index is None and key in busy):
@@ -580,7 +696,8 @@ def api(action, data):
             raise ValueError("Неизвестное действие")
         if key not in busy:
             errors.pop(key, None)
-        (folder / "chapter.wav").unlink(missing_ok=True)
+        if group is None:
+            (folder / "chapter.wav").unlink(missing_ok=True)
         state["version"] += 1
         save(folder, state)
         if key in busy:
@@ -590,13 +707,15 @@ def api(action, data):
                 notify_queue()
             return view(folder, state)
         paths = [recording(folder, i, row) for i, row in enumerate(rows)]
-        selected = [i for i, path in enumerate(paths)
+        selected = group or [i for i, path in enumerate(paths)
                     if i == index or (index is None and not path.exists())]
         progress.setdefault(key, {}).update(dict.fromkeys(selected, "queued"))
         busy.add(key)
         pending_runs[key] = pending_runs.get(key, 0) + 1
         batch = batches.setdefault(key, dict(book=state["book"], chapter=state["chapter"],
-                                            voice=state["voice"], version=state["version"], texts={}, audio={}, tokens={}, speakers={}, cancelled=False))
+                                            voice=state["voice"], version=state["version"], texts={}, audio={}, tokens={}, speakers={}, groups=[], cancelled=False))
+        groups = [group] if group else (take_groups(state, selected) if data.get("continuous") else [[i] for i in selected])
+        batch["groups"].extend(g for g in groups if len(g) > 1)
         for i in selected:
             log.debug("job.queued id=%s run=%d fragment=%d", key, state["version"], i+1)
         batch["tokens"].update(dict.fromkeys(selected, state["version"]))
@@ -606,21 +725,17 @@ def api(action, data):
         batch["texts"].update({i: rows[i]["text"][:85] for i in selected})
         notify_queue()
         if action == "enqueue":
-            background.submit(process_chapter, folder, state, selected)
+            background.submit(process_chapter, folder, state, groups, bool(group))
             return view(folder, state)
-    process_chapter(folder, state, selected)
+    process_chapter(folder, state, groups, bool(group))
     return view(folder, state)
 
 
-def process_chapter(folder, state, selected):
+def process_chapter(folder, state, groups, strict):
     key = folder.name
-    rows = state["rows"]
     try:
-        with lock:
-            selected = [i for i in selected if live(key, i, state["version"])]
         with ThreadPoolExecutor(2) as executor:
-            jobs = [executor.submit(tracked, folder, rows[i].get("speaker") or state["voice"], i, rows[i], state["version"])
-                    for i in selected]
+            jobs = [executor.submit(run_take, folder, state, group, strict) for group in groups]
             for job in jobs:
                 job.result()
     except Exception as exc:
@@ -682,7 +797,7 @@ def notify_queue():
 def snapshot():
     with lock:
         return {key: dict(book=b["book"], chapter=b["chapter"], voice=b["voice"], version=b["version"],
-                          cancelled=b["cancelled"], speakers=b["speakers"].copy(), texts=b["texts"].copy(), audio=b["audio"].copy(),
+                          cancelled=b["cancelled"], groups=b["groups"].copy(), speakers=b["speakers"].copy(), texts=b["texts"].copy(), audio=b["audio"].copy(),
                           jobs=progress[key].copy()) for key, b in batches.items()}
 
 

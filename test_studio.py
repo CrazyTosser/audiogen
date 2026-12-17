@@ -541,3 +541,60 @@ print(json.dumps(studio.api('restore',state)))"""
             data = studio.api("accent", dict(data, section="pronunciation", source="город", word="го́рат"))
             self.assertEqual(data["lexicons"]["book"]["stress"], {"утро":"у́тро"})
             self.assertEqual(data["rows"][0]["spoken"], "У́тро")
+
+    def test_continuous_take(self):
+        def fake(lines, path, voice, rate):
+            with wave.open(str(path), "wb") as out:
+                out.setparams((1, 2, 24000, 0, "NONE", ""))
+                out.writeframes(b"\x00\x10" * 12000 + bytes(12000) + b"\x00\x20" * 12000)
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)), patch.object(studio, "WINDOWS", True), patch.object(studio, "render", side_effect=fake) as render:
+            args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+            data = studio.open_chapter(args)
+            data["rows"][1]["text"] = "Вечер."
+            data = studio.api("save", data)
+            data = studio.api("generate", dict(data, group=[0, 1]))
+            self.assertEqual(render.call_count, 1)
+            self.assertEqual(render.call_args.args[0], ["Утро.\nВечер."])
+            self.assertTrue(data["compiled"])
+            folder = Path(root) / data["id"]
+            parts = [folder / row["audio"] for row in data["rows"]]
+            self.assertEqual(len(parts), 2)
+            before = [p.read_bytes() for p in parts]
+            with wave.open(str(folder / "chapter.wav")) as audio:
+                self.assertEqual(audio.getnframes(), 24000 + 2*960 + 20400)
+            with patch.object(studio.neural, "split_take", side_effect=ValueError("ambiguous")):
+                with self.assertRaisesRegex(ValueError, "ambiguous"):
+                    studio.api("generate", dict(data, group=[0, 1]))
+                self.assertEqual([p.read_bytes() for p in parts], before)
+                data = studio.open_chapter(args)
+                self.assertTrue(data["compiled"])
+                data = studio.api("clear-audio",data)
+                render.reset_mock()
+                data = studio.api("generate",dict(data, continuous=True))
+                self.assertEqual(render.call_count, 3)
+                self.assertTrue(data["compiled"])
+            data["rows"][1]["speaker"] = studio.VOICES[1]
+            data = studio.api("save",data)
+            self.assertEqual(studio.take_groups(data, [0,1]), [[0],[1]])
+            with self.assertRaises(ValueError):
+                studio.api("enqueue",dict(data, group=[0,1]))
+
+    def test_continuous_cancel(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        start, release = Event(), Event()
+        def fake(*args):
+            start.set()
+            release.wait(5)
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)), patch.object(studio, "WINDOWS", True), patch.object(studio, "render", fake):
+            args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+            data = studio.open_chapter(args)
+            with ThreadPoolExecutor(1) as pool, patch.object(studio, "background", pool):
+                try:
+                    pending = studio.api("enqueue", dict(data, group=[0,1]))
+                    self.assertTrue(start.wait(3))
+                    studio.api("cancel",dict(pending,index=1))
+                    self.assertEqual(studio.snapshot()[data["id"]]["jobs"], {0:"cancelled",1:"cancelled"})
+                finally:
+                    release.set()
+            self.assertFalse(studio.open_chapter(args)["active"])

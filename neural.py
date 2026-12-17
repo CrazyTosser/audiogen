@@ -235,6 +235,67 @@ def n_chapters_present(plan, dest):
     return plan or (dest / "0001.wav").exists()
 
 
+def continuous_text(texts):
+    parts = []
+    for text in texts:
+        part = text.strip()
+        if part[-1].isalnum():
+            part += "."
+        parts.append(part)
+    return "\n".join(parts)
+
+
+def split_take(source, texts, destinations):
+    """Match phrase breaks by voiced time. Reject uncertain cuts before writing."""
+    from array import array
+    from itertools import groupby
+    with wave.open(str(source)) as src:
+        params = src.getparams()
+        if params.nchannels != 1 or params.sampwidth != 2:
+            raise ValueError("Для разделения нужен монофонический PCM16.")
+        raw = src.readframes(params.nframes)
+    samples = array("h", raw)
+    step = params.framerate // 100
+    levels = [max(map(abs, samples[i:i+step])) for i in range(0, len(samples), step)]
+    threshold = max(12, max(levels, default=0) * .012)
+    pauses, voiced = [], 0
+    for quiet, group in groupby(range(len(levels)), lambda i: levels[i] <= threshold):
+        frames = list(group)
+        if not quiet:
+            voiced += len(frames)
+        elif len(frames) >= 12 and frames[0] and frames[-1]+1 < len(levels):
+            pauses.append((voiced, frames[0], frames[-1]+1))
+
+    weights = [max(1, len(re.findall("[аеёиоуыэюяa-z]", text, re.I))) for text in texts]
+    total = sum(weights)
+    error = "Не удалось уверенно разделить дубль. Выберите меньше строк или поставьте точку на границе."
+    if voiced < 7 * total or voiced > 65 * total:
+        raise ValueError(error)
+    spans = []
+    start = elapsed = last = 0
+    for i, weight in enumerate(weights[:-1]):
+        elapsed += weight
+        expected = voiced * elapsed / total
+        tolerance = min(90, max(17, voiced * .08), .45 * voiced * min(elapsed, total-elapsed) / total)
+        candidates = [(v, a, b) for v, a, b in pauses if a > start and abs(v-expected) <= tolerance]
+        if len(candidates) != 1:
+            raise ValueError(error)
+        v, a, b = candidates[0]
+        if not .48 <= (v-last)*total/(weight*voiced) <= 1.85:
+            raise ValueError(error)
+        # Keep 40 ms on each side. The editor adds the configured gap at join.
+        spans.append((start, a+4))
+        start, last = b-4, v
+    if not .48 <= (voiced-last)*total/(weights[-1]*voiced) <= 1.85:
+        raise ValueError(error)
+    spans.append((start, len(levels)))
+    log.debug("continuous.split frames_10ms=%s", spans)
+    for path, (a, b) in zip(destinations, spans, strict=True):
+        with wave.open(str(path), "wb") as out:
+            out.setparams(params)
+            out.writeframes(raw[a*step*2:b*step*2])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["download", "check", "read", "preview"])
