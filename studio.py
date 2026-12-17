@@ -293,12 +293,22 @@ def open_chapter(data):
                          lambda: normalized_rows(book, raw, rules, n))
 
 
-def chapter_state(book, voice, n, rules, digest, prepare):
+def project_key(book, voice, n, rules, digest):
     hasher = digest.copy()
     hasher.update(repr((voice, n, rules)).encode())
-    key = hasher.hexdigest()[:24]
-    folder = OUT / key
+    legacy = hasher.hexdigest()[:24]
+    # Keep existing projects accessible only to their original book.
+    folder = OUT / legacy
+    if (folder / "state.json").exists() and load(folder).get("book", book.name) == book.name:
+        return legacy
+    hasher.update(b"\0" + book.name.encode())
+    return hasher.hexdigest()[:24]
+
+
+def chapter_state(book, voice, n, rules, digest, prepare):
     with lock:
+        key = project_key(book, voice, n, rules, digest)
+        folder = OUT / key
         if not (folder / "state.json").exists():
             rows = prepare()
             if not rows:
@@ -359,6 +369,7 @@ def generate(folder, voice, i, row):
         with lock:
             if live(key, i, token):
                 temp.replace(path)
+                (folder / "chapter.wav").unlink(missing_ok=True)
                 clear_audio(folder, row.get("slot", i), keep=path)
                 progress[key][i] = "done"
             else:
@@ -626,7 +637,7 @@ def api(action, data):
                     rules = dictionary(book.with_suffix(".json"))
                     n = state["chapter"]
                     def project(voice):
-                        return sha256(raw + repr((voice, n, rules)).encode()).hexdigest()[:24]
+                        return project_key(book, voice, n, rules, sha256(raw))
                     if project(state["voice"]) != key or data["sourceVoice"] not in VOICES:
                         raise ValueError("Книга или словарь изменены. Откройте главу заново.")
                     if data["mode"] == "keep":
@@ -710,7 +721,7 @@ def api(action, data):
             raise ValueError("Неизвестное действие")
         if key not in busy:
             errors.pop(key, None)
-        if group is None:
+        if action == "save":
             (folder / "chapter.wav").unlink(missing_ok=True)
         state["version"] += 1
         save(folder, state)
