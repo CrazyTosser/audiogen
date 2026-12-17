@@ -5,4 +5,7 @@
 !requirements-text.txt
 !prosody.py
 !studio.py
+!studio_app/
+!studio_app/*.py
+studio_app/__pycache__/
 !studio.html
