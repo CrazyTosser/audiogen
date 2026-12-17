@@ -22,6 +22,22 @@ from .projects import load
 from .runtime import snapshot
 from neural import log
 
+APP_DIR = Path(__file__).resolve().parents[1]
+STATIC_DIR = APP_DIR / "static"
+ASSETS = {
+    "/": (APP_DIR / "studio.html", "text/html"),
+    "/static/studio.css": (STATIC_DIR / "studio.css", "text/css"),
+    **{
+        f"/static/components/{file.name}": (file, "text/css")
+        for file in (STATIC_DIR / "components").glob("*.css")
+    },
+    **{
+        f"/static/{file.relative_to(STATIC_DIR).as_posix()}": (file, "text/javascript")
+        for pattern in ("*.js", "components/*.js")
+        for file in STATIC_DIR.glob(pattern)
+    },
+}
+
 
 def export_mp3(source, target, state):
     from imageio_ffmpeg import get_ffmpeg_exe
@@ -149,8 +165,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/progress":
             return self.stream_progress()
-        if path == "/":
-            return self.send(Path("studio.html").read_bytes(), "text/html; charset=utf-8")
+        if path in ASSETS:
+            asset, mime = ASSETS[path]
+            return self.send(asset.read_bytes(), mime + "; charset=utf-8")
         if re.fullmatch(r"/[a-f0-9]{24}/chapter[.]mp3", path):
             return self.download_chapter(settings.OUT / path.split("/")[1])
         if re.fullmatch(r"/[a-f0-9]{24}/[0-9]+-[a-f0-9]{20}[.]wav", path):

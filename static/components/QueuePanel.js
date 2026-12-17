@@ -1,0 +1,251 @@
+import { fragments, model, api, task, status, useEvent, book, chapter, voice } from '../core.js'
+
+import { computed, nextTick, ref, onMounted, onUnmounted, watch } from '../vue.js'
+import { cancelJob, items, summary } from '../queue.js'
+
+export default {
+  name: 'QueuePanel',
+  template: /* html */ `
+    <header class="line queue-header">
+      <button
+        id="lexToggle"
+        aria-controls="lex"
+        :aria-expanded="model.lexOpen"
+        @click="model.lexOpen=!model.lexOpen"
+      >
+        ☰ Словарь
+      </button>
+      <b>AudioGen</b>
+      <span id="runtime" :title="runtimeTitle">{{runtime}}</span>
+      <details
+        id="queue"
+        ref="queue"
+        :open="model.queueOpen"
+        @toggle="model.queueOpen=$event.target.open"
+      >
+        <summary>
+          Очередь
+          <span id="count">{{model.batches?items.length:"…"}}</span>
+        </summary>
+        <div id="panel">
+          <div id="summary" role="status">{{summary}}</div>
+          <div id="jobs">
+            <template v-if="model.queueOpen">
+              <template v-for="(batch,id) in model.batches" :key="id">
+                <button v-if="!batch.cancelled" class="cancel stop" @click="cancelJob(id)">
+                  Отменить главу {{batch.chapter}} · {{batch.book}} · {{batch.voice}}
+                </button>
+              </template>
+              <div class="jobrow" v-for="{id,batch,index,job} in items" :key="id+'-'+index">
+                <button :data-job="job" @click="jump(batch,index)">
+                  <strong>{{job==='running'?'Озвучивается':'В очереди'}} · № {{+index+1}}</strong>
+                  <small>{{batch.book}} · Глава {{batch.chapter}} · {{batch.speakers[index]}}</small>
+                  <span>{{batch.texts[index]}}</span>
+                </button>
+                <button class="cancel remove" @click="cancelJob(id,+index)">
+                  {{job==='running'?'Отменить':'Снять'}}
+                </button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </details>
+    </header>
+  `,
+  props: { draw: Function, save: Function },
+  setup({ draw, save }) {
+    const queue = ref(null),
+      runtime = ref('Студия озвучки'),
+      runtimeTitle = ref('')
+
+    function displayJobs(jobs) {
+      model.state.jobs = jobs
+      const active = []
+      let queued = 0,
+        done = 0,
+        failed = 0
+      for (const [key, job] of Object.entries(jobs)) {
+        const i = Number(key)
+        if (job === 'running') active.push('№ ' + (i + 1))
+        if (job === 'queued') queued++
+        if (job === 'done') done++
+        if (job === 'failed') failed++
+        if (job === 'done') model.state.rows[i].audio = model.batches[model.state.id].audio[key]
+      }
+      const cancelled = Object.values(jobs).filter((x) => x === 'cancelled').length
+      if (model.batches[model.state.id].cancelled) {
+        status('Отмена главы · Ожидание завершения активных вызовов')
+        return
+      }
+      const total = Object.keys(jobs).length - cancelled
+      const live = active.length
+        ? 'Озвучивается ' + active.join(', ')
+        : queued
+          ? 'Ожидание'
+          : 'Сборка WAV'
+      status(
+        live +
+          ' · В очереди ' +
+          queued +
+          ' · Готово ' +
+          done +
+          '/' +
+          total +
+          (failed ? ' · Ошибок ' + failed : ''),
+        failed > 0,
+      )
+    }
+    let refreshing = false,
+      syncPending = false
+    async function syncChapter() {
+      if (refreshing) {
+        syncPending = true
+        return
+      }
+      if (!model.state || model.busy || !model.batches) return
+      const batch = model.batches[model.state.id]
+      if (batch && model.state.active && batch.version === model.state.version) {
+        displayJobs(batch.jobs)
+        return
+      }
+      if (!batch && !model.state.active) return
+      if (model.dirty && batch) {
+        status('Глава запущена в другой вкладке. Сохраните копию правок.', true)
+        return
+      }
+      const snapshot = model.state
+      refreshing = true
+      try {
+        const updated = await api('open', {
+          book: model.selection[0],
+          chapter: +model.selection[1],
+          voice: model.selection[2],
+        })
+        if (model.state !== snapshot || model.busy) return
+        if (model.dirty) {
+          if (updated.version !== model.state.version || updated.active) return
+          model.state.active = false
+          model.state.jobs = {}
+          model.state.rows.forEach((row, i) => (row.audio = updated.rows[i].audio))
+          status(updated.error || 'Есть несохранённые правки', !!updated.error)
+          return
+        }
+        draw(updated)
+        if (updated.active && model.batches?.[updated.id]) displayJobs(model.batches[updated.id].jobs)
+        else if (!updated.active)
+          status(
+            updated.error ||
+              (Object.values(snapshot.jobs || {}).includes('cancelled')
+                ? 'Отмена выполнена'
+                : 'Озвучка завершена'),
+            !!updated.error,
+          )
+      } catch (e) {
+        status(e.message, true)
+      } finally {
+        refreshing = false
+        if (syncPending) {
+          syncPending = false
+          syncChapter()
+        }
+      }
+    }
+    function jump(batch, index) {
+      if (model.busy) return
+      model.queueOpen = false
+      task('Открытие фрагмента…', async () => {
+        await save()
+        const names = await api('chapters', { book: batch.book })
+        const next = await api('open', { book: batch.book, chapter: batch.chapter, voice: batch.voice })
+        if (!model.books.includes(batch.book)) model.books.push(batch.book)
+        book.value = batch.book
+        voice.value = batch.voice
+        model.titles = names
+        chapter.value = batch.chapter
+        draw(next)
+        await nextTick()
+        fragments.get(+index)?.card.scrollIntoView({ block: 'center' })
+      })
+    }
+
+    useEvent(document, 'click', (e) => {
+      if (!queue.value.contains(e.target)) model.queueOpen = false
+    })
+    useEvent(document, 'keydown', (e) => {
+      if (e.key === 'Escape') model.queueOpen = false
+    })
+    let runtimeTimer
+    function updateRuntime() {
+      if (runtimeTimer) return
+      runtimeTimer = setTimeout(async () => {
+        runtimeTimer = null
+        try {
+          const info = await api('runtime')
+          const stats = info.workers.sort((a, b) => a.gpu - b.gpu)
+          runtime.value =
+            info.engine +
+            (info.chapters ? ' · Глав в работе ' + info.chapters : ' · Очередь пуста') +
+            (stats.length
+              ? ' · Последний RTF: ' + stats.map((w) => 'GPU ' + w.gpu + ' — ' + w.rtf).join(' / ')
+              : '')
+          runtimeTitle.value = [
+            'Старт сервера ' + new Date(info.started * 1000).toLocaleString(),
+            ...stats.map(
+              (w) =>
+                'GPU ' +
+                w.gpu +
+                ' · PID ' +
+                w.pid +
+                ' · ' +
+                w.peak +
+                ' МиБ · ' +
+                w.audio +
+                ' с аудио за ' +
+                w.elapsed +
+                ' с · ' +
+                new Date(w.completed * 1000).toLocaleTimeString(),
+            ),
+          ].join('\n')
+        } catch {
+          runtime.value = 'Статус недоступен'
+        }
+      }, 350)
+    }
+    let socket, retry
+    function connect() {
+      const ws = new WebSocket(
+        (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/progress',
+      )
+      socket = ws
+      ws.onmessage = (e) => {
+        updateRuntime()
+        model.batches = JSON.parse(e.data)
+
+        syncChapter()
+      }
+      ws.onclose = () => {
+        runtime.value = 'Нет связи с сервером'
+        model.batches = null
+        model.disconnected = true
+        retry = setTimeout(connect, 1500)
+      }
+    }
+    watch(
+      () => model.busy,
+      (busy) => {
+        if (!busy) syncChapter()
+      },
+    )
+    onMounted(connect)
+    onUnmounted(() => {
+      clearTimeout(runtimeTimer)
+      clearTimeout(retry)
+      if (socket) {
+        socket.onclose = null
+        socket.onmessage = null
+        socket.close()
+      }
+    })
+    return { model, queue, runtime, runtimeTitle, jump, cancelJob, summary, items }
+  },
+}
