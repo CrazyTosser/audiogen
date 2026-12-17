@@ -186,11 +186,18 @@ def open_chapter(data):
         raise ValueError("Неверная глава или голос")
     rules = dictionary(book.with_suffix(".json"))
     raw = book.read_bytes()
-    key = sha256(raw + repr((voice, n, rules)).encode()).hexdigest()[:24]
+    return chapter_state(book, voice, n, rules, sha256(raw),
+                         lambda: normalized_rows(book, raw, rules, n))
+
+
+def chapter_state(book, voice, n, rules, digest, prepare):
+    hasher = digest.copy()
+    hasher.update(repr((voice, n, rules)).encode())
+    key = hasher.hexdigest()[:24]
     folder = OUT / key
     with lock:
         if not (folder / "state.json").exists():
-            rows = normalized_rows(book, raw, rules, n)
+            rows = prepare()
             if not rows:
                 raise ValueError("Пустая глава")
             folder.mkdir(parents=True, exist_ok=True)
@@ -296,7 +303,51 @@ def cancel(key, data):
     return {"ok": True}
 
 
+def enqueue_book(data):
+    book = books()[data["book"]]
+    voice = data["voice"]
+    if voice not in VOICES:
+        raise ValueError("Неизвестный голос.")
+    raw = book.read_bytes()
+    sections = list(chapters(io.BytesIO(raw)))
+    chosen = data["chapters"]
+    if chosen == "all":
+        chosen = list(range(1, len(sections) + 1))
+    if not isinstance(chosen, list) or not chosen or not all(
+            type(n) is int and 1 <= n <= len(sections) for n in chosen):
+        raise ValueError("Выберите главы из этой книги.")
+    digest = sha256(raw)
+    rules = dictionary(book.with_suffix(".json"))
+    cache = prepared(raw, rules)
+    result = dict(queued=[], ready=[], active=[], failed={})
+    for n in sorted(set(chosen)):
+        try:
+            def prepare():
+                cached = cache / f"{n}.json"
+                if cached.exists():
+                    return json.loads(cached.read_text(encoding="utf8"))
+                return [dict(text=t, gap=g) for t, g in fragments(sections[n-1], rules)]
+
+            with lock:
+                current = chapter_state(book, voice, n, rules, digest, prepare)
+                if current["active"]:
+                    result["active"].append(n)
+                elif current["compiled"]:
+                    result["ready"].append(n)
+                else:
+                    api("enqueue", dict(id=current["id"], version=current["version"]))
+                    result["queued"].append(n)
+        except Exception as exc:
+            log.exception("batch.failed book=%s chapter=%d", book.name, n)
+            result["failed"][n] = str(exc) or type(exc).__name__
+    log.debug("batch.result book=%s voice=%s counts=%s", book.name, voice,
+              {k: len(v) for k, v in result.items()})
+    return result
+
+
 def api(action, data):
+    if action == "enqueue-book":
+        return enqueue_book(data)
     if action == "library":
         return dict(books=list(books()), voices=VOICES)
     if action == "chapters":

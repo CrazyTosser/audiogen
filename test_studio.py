@@ -365,3 +365,48 @@ print(json.dumps(studio.api('restore',state)))"""
                 studio.import_book("Книга.fb2.zip", packed, events.append)
             with patch.object(studio, "MAX_BOOK", len(raw)-1), self.assertRaises(ValueError):
                 studio.unpack_fb2(packed)
+
+    def test_batch_selection_and_resume(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        release = Event()
+        rendered = []
+
+        def fake(folder, voice, i, row):
+            if not release.wait(5):
+                raise TimeoutError("Batch blocked")
+            rendered.append(row["text"])
+            with wave.open(str(studio.recording(folder, i, row)), "wb") as out:
+                out.setparams((1, 2, 24000, 0, "NONE", ""))
+                out.writeframes(bytes([1, 0]))
+
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "ROOT", Path(root)), patch.object(studio, "OUT", Path(root)/"output"), patch.object(studio, "generate", fake):
+            library = Path(root)/"books"
+            library.mkdir()
+            (library/"test.fb2").write_text("<FictionBook><body>" + "".join(
+                f"<section><p>{t}</p><p>Текст.</p></section>" for t in ["Утро", "День", "Вечер"]
+            ) + "</body></FictionBook>", encoding="utf8")
+            args = dict(book="test.fb2", voice=studio.VOICES[0])
+            first = studio.open_chapter(dict(args, chapter=1))
+            first["rows"][0]["text"] = "Рассвет."
+            first = studio.api("save", first)
+            release.set()
+            studio.api("generate", dict(first, index=1))
+            rendered.clear()
+            release.clear()
+            with ThreadPoolExecutor(2) as pool, patch.object(studio, "background", pool):
+                try:
+                    for invalid in [[], [0], [1, 4], [True]]:
+                        with self.assertRaises(ValueError):
+                            studio.api("enqueue-book", dict(args, chapters=invalid))
+                    selected = studio.api("enqueue-book", dict(args, chapters=[3, 1, 3]))
+                    self.assertEqual(selected["queued"], [1, 3])
+                    self.assertEqual(set(studio.snapshot()[first["id"]]["jobs"]), {0})
+                    whole = studio.api("enqueue-book", dict(args, chapters="all"))
+                    self.assertEqual(whole["active"], [1, 3])
+                    self.assertEqual(whole["queued"], [2])
+                finally:
+                    release.set()
+            self.assertEqual(len(rendered), 5)
+            self.assertIn("Рассвет.", rendered)
+            self.assertEqual(studio.api("enqueue-book", dict(args, chapters="all"))["ready"], [1,2,3])
