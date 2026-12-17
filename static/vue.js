@@ -19,4 +19,5 @@ const Vue = await load('https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.
     document.getElementById('startup').textContent = 'Не удалось загрузить Vue. Обновите страницу.'
     throw error
   })
-export const { createApp, reactive, computed, nextTick, onMounted } = Vue
+export const { createApp, reactive, computed, nextTick, onMounted, onUnmounted, ref, watch, toRefs } =
+  Vue

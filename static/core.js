@@ -1,12 +1,18 @@
-import { reactive } from './vue.js'
-export const $ = (id) => document.getElementById(id)
-export let book, chapter, voice
-export function bindSelectors() {
-  book = $('book')
-  chapter = $('chapter')
-  voice = $('voice')
+import { reactive, computed, toRefs, onMounted, onUnmounted } from './vue.js'
+export function useEvent(target, type, handler) {
+  onMounted(() => target.addEventListener(type, handler))
+  onUnmounted(() => target.removeEventListener(type, handler))
 }
+export const fragments = new Map()
 export const model = reactive({
+  books: [],
+  book: '',
+  chapter: 1,
+  voice: '',
+  continuous: false,
+  clearing: false,
+  playing: null,
+  lexOpen: false,
   listenLabel: '',
   state: null,
   dirty: false,
@@ -20,13 +26,19 @@ export const model = reactive({
   batches: null,
   disconnected: false,
   queueOpen: false,
-  selected: [],
   titles: [],
-  entries: [],
-  stressChoices: [],
-  lexWord: '',
-  searching: false,
 })
+export const { book, chapter, voice, state } = toRefs(model)
+export const titles = computed(() => model.titles.map((title, i) => i + 1 + ' · ' + title))
+export function autoAccent(input) {
+  const converted = input.value.replace(/([аеёиоуыэюя])"/gi, '$1\u0301')
+  if (converted !== input.value) {
+    const { selectionStart, selectionEnd } = input
+    input.value = converted
+    input.setSelectionRange(selectionStart, selectionEnd)
+  }
+  return converted
+}
 export async function api(action, data = {}) {
   const res = await fetch('/' + action, {
     method: 'POST',
@@ -57,11 +69,5 @@ export async function task(text, fn) {
     status(e.message, true)
   } finally {
     model.busy = false
-    document.dispatchEvent(new Event('studio:idle'))
   }
-}
-export function options(el, arr, numeric = false) {
-  el.replaceChildren(
-    ...arr.map((t, i) => new Option(numeric ? i + 1 + ' · ' + t : t, numeric ? i + 1 : t)),
-  )
 }

@@ -1,4 +1,4 @@
-import { $, model, status } from './core.js'
+import { fragments, model, status } from './core.js'
 
 export function initPlayback(chosen) {
   let playback = null
@@ -8,17 +8,16 @@ export function initPlayback(chosen) {
     playback = null
     p.abort.abort()
     cancelAnimationFrame(p.frame)
-    p.current?.classList.remove('playing')
+    model.playing = null
     p.ctx.close()
     model.listenLabel = ''
     status(message || (model.dirty ? 'Есть несохранённые правки' : 'Прослушивание остановлено'), error)
   }
   function previewTracks() {
     return chosen.value.map((i) => {
-      const card = $('list').children[i],
-        audio = card.querySelector('audio')
-      const gap = card.querySelector('input[type=number]').valueAsNumber
-      if (audio.hidden || !audio.src || card.querySelector('.pick').disabled)
+      const { card, player: audio } = fragments.get(i)
+      const gap = model.drafts[i].gap
+      if (audio.hidden || !audio.src || ['running', 'queued'].includes(model.state.jobs?.[i]))
         throw Error('Нет готовой записи № ' + (i + 1) + '. Озвучьте её или снимите отметку.')
       if (!Number.isInteger(gap) || gap < 0 || gap > 10000) throw Error('Проверьте паузу у № ' + (i + 1))
       return { card, src: audio.src, gap, number: i + 1 }
@@ -57,9 +56,8 @@ export function initPlayback(chosen) {
     const track = p.tracks[p.index]
     if (track.start !== undefined) {
       if (p.current !== track.card) {
-        p.current?.classList.remove('playing')
         p.current = track.card
-        p.current.classList.add('playing')
+        model.playing = track.number - 1
         const rect = p.current.getBoundingClientRect()
         if (rect.top < 0 || rect.bottom > document.querySelector('footer').getBoundingClientRect().top)
           p.current.scrollIntoView({ block: 'center', behavior: 'smooth' })
@@ -71,7 +69,7 @@ export function initPlayback(chosen) {
             ? 'Пауза ' + track.gap + ' мс'
             : 'Звучит'
       const label = phase + ' · № ' + track.number + ' · ' + (p.index + 1) + ' из ' + p.tracks.length
-      if (label !== p.label || $('msg').textContent !== label) {
+      if (label !== p.label || model.message !== label) {
         p.label = label
         status(label)
       }
@@ -91,7 +89,7 @@ export function initPlayback(chosen) {
       }
       const tracks = previewTracks()
       if (tracks.length < 2) return
-      document.querySelectorAll('audio').forEach((player) => player.pause())
+      for (const { player } of fragments.values()) player.pause()
       const p = (playback = { ctx: new AudioContext(), tracks, abort: new AbortController(), index: 0 })
       model.listenLabel = 'Ⅱ Пауза'
 

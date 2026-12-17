@@ -1,4 +1,6 @@
-[v-cloak] { display: none; }
+[v-cloak] {
+  display: none;
+}
 * {
   box-sizing: border-box;
 }
@@ -411,10 +413,10 @@ dialog form {
   box-shadow: 2px 0 15px #153e3614;
   overflow: auto;
 }
-body.lexOpen {
+body:has(#lex:not([hidden])) {
   padding-left: 315px;
 }
-body.lexOpen footer {
+body:has(#lex:not([hidden])) footer {
   left: 315px;
 }
 #lex h2 {
@@ -464,10 +466,10 @@ body.lexOpen footer {
   color: #153e36;
 }
 @media (max-width: 980px) {
-  body.lexOpen {
+  body:has(#lex:not([hidden])) {
     padding-left: 0;
   }
-  body.lexOpen footer {
+  body:has(#lex:not([hidden])) footer {
     left: 0;
   }
   #lex {
@@ -565,4 +567,8 @@ main {
 }
 #continuous {
   width: auto;
+}
+
+body:has(#studio[data-v-app]) #startup {
+  display: none;
 }

@@ -203,6 +203,8 @@ Takes — завершённые вызовы синтеза, один вызо�
 
 В `static/main.js` запускается приложение и восстанавливается последняя открытая глава. В `core.js` находятся общее состояние, запросы к API и обработка задач. Модули `library.js`, `editor.js`, `lexicon.js`, `playback.js` и `queue.js` отвечают за библиотеку, редактор, словарь, прослушивание и обновление очереди через WebSocket.
 
+Шаблоны компонентов находятся в `studio.html`. Корневое приложение связывает панели через события и свойства. Компоненты `LibraryPanel`, `BatchDialog` и `VoiceDialog` находятся в `library.js`, `QueuePanel` в `queue.js`, `LexiconPanel` в `lexicon.js`. Компоненты `ChapterEditor`, `FragmentRow` и `EditorControls` находятся в `editor.js`.
+
 ## Тесты
 
 Все тесты, включая проверки бенчмарков, находятся в `tests/`. Выполняйте команды из корня проекта. Если зависимости установлены в `.deps`, в PowerShell сначала выполните `$env:PYTHONPATH = ".deps"`.
@@ -210,4 +212,11 @@ Takes — завершённые вызовы синтеза, один вызо�
 ```powershell
 python -m unittest discover -s tests
 python -m unittest tests.test_studio tests.test_regressions
+```
+
+Для проверки компонентов в Chrome задайте путь к исполняемому файлу браузера. Без этой переменной тест пропускается. Тест использует временные библиотеку и профиль браузера, локальную копию Vue и имитацию сообщений очереди.
+
+```powershell
+$env:AUDIOGEN_CHROME = "C:\Program Files\Google\Chrome\Application\chrome.exe"
+python -m unittest tests.test_ui
 ```

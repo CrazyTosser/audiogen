@@ -6,88 +6,32 @@
   <link rel="stylesheet" href="/static/studio.css" />
   <p id="startup">Загрузка студии…</p>
   <div id="studio" v-cloak>
-    <div id="wordMenu" hidden role="group" aria-labelledby="selectedWord">
-      <strong id="selectedWord"></strong>
-      <button data-scope="book" data-kind="stress">Ударение · Эта книга</button>
-      <button data-scope="book" data-kind="pronunciation">Произношение · Эта книга</button>
-      <button data-scope="global" data-kind="stress">Ударение · Все книги</button>
-      <button data-scope="global" data-kind="pronunciation">Произношение · Все книги</button>
-    </div>
-    <aside id="lex" hidden>
-      <div class="line">
-        <h2>Словари</h2>
-        <button id="lexClose" aria-label="Скрыть словарь">×</button>
-      </div>
-      <form id="lexForm" :inert="model.busy">
-        <label>
-          Область действия
-          <select id="lexScope">
-            <option value="book">Эта книга</option>
-            <option value="global">Все книги</option>
-          </select>
-        </label>
-        <p id="lexBook"></p>
-        <div id="sections">
-          <button type="button" id="stress" aria-pressed="true">Ударения</button>
-          <button type="button" id="pronunciation" aria-pressed="false">Произношение</button>
-        </div>
-        <label id="sourceLabel" hidden>
-          Слово в тексте
-          <input id="lexSource" maxlength="100" placeholder="солнце" autocomplete="off" />
-        </label>
-        <label id="wordLabel" for="lexWord">Слово с ударением</label>
-        <input
-          id="lexWord"
-          autocomplete="off"
-          spellcheck="false"
-          maxlength="100"
-          placeholder="Кэ́мбридж"
-          required
-        />
-        <div id="stressChoices" aria-label="Выберите ударную гласную">
-          <button
-            v-for="word in model.stressChoices"
-            :key="word"
-            type="button"
-            :aria-pressed="model.lexWord===word"
-            @click="chooseStress(word)"
-          >
-            {{word}}
-          </button>
-        </div>
-        <small>Наберите кавычку после гласной: э&quot; → э́</small>
-        <p class="line">
-          <button class="primary" id="lexSubmit">Добавить</button>
-          <button type="button" id="lexCancel" hidden>Отмена</button>
-        </p>
-      </form>
-      <p id="lexError" role="status"></p>
-      <label>
-        Поиск по словарю
-        <input id="lexSearch" type="search" placeholder="Найти слово" />
-      </label>
-      <div id="entries">
-        <div v-for="entry in model.entries" :key="entry.key" class="line">
-          <button @click="editWord(entry)">
-            {{entry.label}}
-            <small v-if="entry.hint">{{entry.hint}}</small>
-          </button>
-          <button @click="removeWord(entry)" :aria-label="'Удалить '+entry.key">×</button>
-        </div>
-        <template v-if="!model.entries.length">
-          {{model.searching?'Ничего не найдено':'Словарь пока пуст'}}
-        </template>
-      </div>
-      <p class="muted">
-        Нажмите на слово для правки. Правила книги важнее общих. В одном словаре произношение важнее
-        ударения. Для каждой формы слова нужна отдельная запись.
-      </p>
-    </aside>
+    <lexicon-panel ref="lexicon"></lexicon-panel>
+    <queue-panel :draw="draw" :save="save"></queue-panel>
+    <main id="main" :inert="model.busy" :aria-busy="model.busy">
+      <library-panel></library-panel>
+      <chapter-editor @contextmenu="lexicon.showMenu($event)"></chapter-editor>
+    </main>
+    <editor-controls></editor-controls>
+  </div>
+  <template id="queue-panel">
     <header>
-      <button id="lexToggle" aria-controls="lex" aria-expanded="false">☰ Словарь</button>
+      <button
+        id="lexToggle"
+        aria-controls="lex"
+        :aria-expanded="model.lexOpen"
+        @click="model.lexOpen=!model.lexOpen"
+      >
+        ☰ Словарь
+      </button>
       <b>AudioGen</b>
-      <span id="runtime">Студия озвучки</span>
-      <details id="queue" @toggle="model.queueOpen=$event.target.open">
+      <span id="runtime" :title="runtimeTitle">{{runtime}}</span>
+      <details
+        id="queue"
+        ref="queue"
+        :open="model.queueOpen"
+        @toggle="model.queueOpen=$event.target.open"
+      >
         <summary>
           Очередь
           <span id="count">{{model.batches?items.length:"…"}}</span>
@@ -116,66 +60,140 @@
         </div>
       </details>
     </header>
-    <main id="main" :inert="model.busy" :aria-busy="model.busy">
-      <nav>
-        <label>
-          Книга
-          <select id="book"></select>
-        </label>
-        <label>
-          Глава
-          <select id="chapter"></select>
-        </label>
-        <label>
-          Голос
-          <select id="voice"></select>
-        </label>
-        <button id="batch">Озвучить главы…</button>
-        <button id="add" class="primary">＋ Добавить FB2 / ZIP</button>
-        <input id="file" type="file" accept=".fb2,.fb2.zip,.zip" hidden />
-      </nav>
-      <div id="batchReport" hidden role="status" class="line">
-        <span class="push" id="batchText"></span>
-        <button aria-label="Закрыть отчёт" id="dismissReport">×</button>
-      </div>
-      <section id="import" hidden aria-live="polite">
-        <div class="line">
-          <strong id="phase" class="push"></strong>
-          <span id="counts"></span>
-        </div>
-        <progress id="bar" aria-label="Обработка книги"></progress>
-      </section>
-      <h1 id="heading">{{model.heading||"Подготовка текста…"}}</h1>
+  </template>
+  <template id="library-panel">
+    <nav>
+      <label>
+        Книга
+        <select id="book" v-model="model.book" @change="navigate('book')">
+          <option v-for="(name,i) in model.books" :key="name" :value="name">{{name}}</option>
+        </select>
+      </label>
+      <label>
+        Глава
+        <select id="chapter" v-model="model.chapter" @change="navigate('chapter')">
+          <option v-for="(name,i) in titles" :key="i+1" :value="i+1">{{name}}</option>
+        </select>
+      </label>
+      <label>
+        Голос
+        <select id="voice" v-model="model.voice" @change="changeVoice($event.target.value)">
+          <option v-for="(name,i) in model.voices" :key="name" :value="name">{{name}}</option>
+        </select>
+      </label>
+      <button id="batch" @click="batch.show()" :disabled="!model.state">Озвучить главы…</button>
+      <button id="add" @click="picker.click()" class="primary">＋ Добавить FB2 / ZIP</button>
+      <input
+        id="file"
+        ref="picker"
+        @change="importFile"
+        type="file"
+        accept=".fb2,.fb2.zip,.zip"
+        hidden
+      />
+    </nav>
+    <div id="batchReport" :hidden="!report" role="status" class="line">
+      <span class="push" id="batchText">{{report}}</span>
+      <button aria-label="Закрыть отчёт" id="dismissReport" @click="report=''">×</button>
+    </div>
+    <section id="import" :hidden="!upload.phase" aria-live="polite">
       <div class="line">
-        <small id="stats" class="push">{{state ? "Готово "+ready+" из "+state.rows.length : ""}}</small>
-        <button id="clearAudio" @click="clearAudio" :disabled="!state || state.active" class="cancel">
-          Очистить кеш озвучки
-        </button>
-        <a
-          id="download"
-          :hidden="!state?.compiled || model.dirty"
-          :href="state && '/'+state.id+'/chapter.mp3?v='+state.version"
-          download
-        >
-          Скачать MP3 ↓
-        </a>
+        <strong id="phase" class="push">{{upload.phase}}</strong>
+        <span id="counts">{{upload.counts}}</span>
       </div>
+      <progress
+        id="bar"
+        :max="upload.total"
+        :value="upload.done"
+        aria-label="Обработка книги"
+      ></progress>
+    </section>
+    <batch-dialog ref="batch" @report="report=$event"></batch-dialog>
+    <voice-dialog ref="switcher"></voice-dialog>
+  </template>
+  <template id="batch-dialog">
+    <dialog id="batchDialog" ref="dialog" aria-labelledby="batchTitle">
+      <h2 id="batchTitle">Озвучить главы</h2>
+      <strong id="batchInfo">{{model.book}} · {{model.voice}}</strong>
       <p>
-        <label>
-          <input id="continuous" type="checkbox" />
-          Связное чтение для главы и книги
-        </label>
-        <small>· До 4 соседних фрагментов одним дублем. Проверьте разделение на слух.</small>
+        Будут использованы правки для выбранного голоса. Готовые записи и главы в очереди пропускаются.
       </p>
-      <div id="list">
-        <fragment-row
-          v-for="(row,i) in model.drafts"
-          :key="state.id+'-'+i"
-          :row="row"
-          :i="i"
-        ></fragment-row>
+      <div class="line">
+        <button id="allChapters" @click="selected=titles.map((_,i)=>i+1)">Выбрать все</button>
+        <button id="noChapters" @click="selected=[]">Снять выбор</button>
+        <small id="batchCount">Выбрано {{selected.length}} из {{titles.length}}</small>
       </div>
-    </main>
+      <div id="chapterChoices">
+        <label v-for="(title,i) in titles" :key="i">
+          <input type="checkbox" v-model="selected" :value="i+1" />
+          {{title}}
+        </label>
+      </div>
+      <div class="line">
+        <button id="closeBatch" @click="dialog.close()" class="push">Отмена</button>
+        <button id="wholeBook" @click="submitChapters('all')">Всю книгу</button>
+        <button
+          id="selectedChapters"
+          @click="submitChapters([...selected].sort((a,b)=>a-b))"
+          :disabled="!selected.length"
+          class="primary"
+        >
+          Озвучить выбранные
+        </button>
+      </div>
+    </dialog>
+  </template>
+  <template id="voice-dialog">
+    <dialog id="switchVoice" ref="dialog" @close="finish" aria-labelledby="question">
+      <h2 id="question">Сохранить правки при смене голоса?</h2>
+      <p id="destination">{{destination}}</p>
+      <p>
+        Перенос сохранит текст, паузы и объединения. Сброс вернёт исходное разбиение после нормализации.
+        Записи другого голоса не переносятся.
+      </p>
+      <form method="dialog">
+        <button class="primary" value="keep" :disabled="active" autofocus>
+          Перенести текущие правки
+        </button>
+        <button value="existing">Открыть версию выбранного голоса</button>
+        <button value="reset" :disabled="active">Сбросить до нормализованного текста</button>
+        <button value="cancel">Отмена</button>
+      </form>
+    </dialog>
+  </template>
+  <template id="chapter-editor">
+    <h1 id="heading">{{model.heading||"Подготовка текста…"}}</h1>
+    <div class="line">
+      <small id="stats" class="push">{{state ? "Готово "+ready+" из "+state.rows.length : ""}}</small>
+      <button id="clearAudio" @click="clearAudio" :disabled="!state || state.active" class="cancel">
+        Очистить кеш озвучки
+      </button>
+      <a
+        id="download"
+        :hidden="!state?.compiled || model.dirty"
+        :href="state && '/'+state.id+'/chapter.mp3?v='+state.version"
+        download
+      >
+        Скачать MP3 ↓
+      </a>
+    </div>
+    <p>
+      <label>
+        <input id="continuous" v-model="model.continuous" type="checkbox" />
+        Связное чтение для главы и книги
+      </label>
+      <small>· До 4 соседних фрагментов одним дублем. Проверьте разделение на слух.</small>
+    </p>
+    <div id="list" @contextmenu="$emit('contextmenu',$event)">
+      <fragment-row
+        v-for="(row,i) in model.drafts"
+        :key="state.id+'-'+i"
+        :row="row"
+        :i="i"
+      ></fragment-row>
+    </div>
+  </template>
+  <template id="editor-controls">
     <footer>
       <span id="msg" role="status" :style="{color:model.error?'#ac332a':'#215847'}">
         {{model.message}}
@@ -216,50 +234,122 @@
         {{ buildLabel }}
       </button>
     </footer>
-    <dialog id="batchDialog" aria-labelledby="batchTitle">
-      <h2 id="batchTitle">Озвучить главы</h2>
-      <strong id="batchInfo"></strong>
-      <p>
-        Будут использованы правки для выбранного голоса. Готовые записи и главы в очереди пропускаются.
-      </p>
+  </template>
+  <template id="lexicon-panel">
+    <div
+      id="wordMenu"
+      ref="menu"
+      :hidden="!target"
+      :style="position"
+      @keydown="keydown"
+      role="group"
+      aria-labelledby="selectedWord"
+    >
+      <strong id="selectedWord">«{{target?.word}}»</strong>
+      <button @click="useWord('book','stress')">Ударение · Эта книга</button>
+      <button @click="useWord('book','pronunciation')">Произношение · Эта книга</button>
+      <button @click="useWord('global','stress')">Ударение · Все книги</button>
+      <button @click="useWord('global','pronunciation')">Произношение · Все книги</button>
+    </div>
+    <aside id="lex" :hidden="!model.lexOpen">
       <div class="line">
-        <button id="allChapters" @click="model.selected=model.titles.map((_,i)=>i+1)">
-          Выбрать все
-        </button>
-        <button id="noChapters" @click="model.selected=[]">Снять выбор</button>
-        <small id="batchCount">Выбрано {{model.selected.length}} из {{model.titles.length}}</small>
+        <h2>Словари</h2>
+        <button id="lexClose" @click="model.lexOpen=false" aria-label="Скрыть словарь">×</button>
       </div>
-      <div id="chapterChoices">
-        <label v-for="(title,i) in model.titles" :key="i">
-          <input type="checkbox" v-model="model.selected" :value="i+1" />
-          {{title}}
+      <form id="lexForm" @submit.prevent="submit" :inert="model.busy">
+        <label>
+          Область действия
+          <select id="lexScope" v-model="form.scope" @change="switchSection(form.section)">
+            <option value="book">Эта книга</option>
+            <option value="global">Все книги</option>
+          </select>
         </label>
-      </div>
-      <div class="line">
-        <button id="closeBatch" class="push">Отмена</button>
-        <button id="wholeBook">Всю книгу</button>
-        <button id="selectedChapters" :disabled="!model.selected.length" class="primary">
-          Озвучить выбранные
-        </button>
-      </div>
-    </dialog>
-    <dialog id="switchVoice" aria-labelledby="question">
-      <h2 id="question">Сохранить правки при смене голоса?</h2>
-      <p id="destination"></p>
-      <p>
-        Перенос сохранит текст, паузы и объединения. Сброс вернёт исходное разбиение после нормализации.
-        Записи другого голоса не переносятся.
-      </p>
-      <form method="dialog">
-        <button class="primary" value="keep" autofocus>Перенести текущие правки</button>
-        <button value="existing">Открыть версию выбранного голоса</button>
-        <button value="reset">Сбросить до нормализованного текста</button>
-        <button value="cancel">Отмена</button>
+        <p id="lexBook">{{form.scope==='book'?model.state?.book:'Общий словарь'}} · {{words.length}}</p>
+        <div id="sections">
+          <button
+            type="button"
+            id="stress"
+            :aria-pressed="form.section==='stress'"
+            @click="switchSection('stress')"
+          >
+            Ударения
+          </button>
+          <button
+            type="button"
+            id="pronunciation"
+            :aria-pressed="form.section==='pronunciation'"
+            @click="switchSection('pronunciation')"
+          >
+            Произношение
+          </button>
+        </div>
+        <label id="sourceLabel" :hidden="!pronunciation">
+          Слово в тексте
+          <input
+            id="lexSource"
+            v-model="form.source"
+            :required="pronunciation"
+            maxlength="100"
+            placeholder="солнце"
+            autocomplete="off"
+          />
+        </label>
+        <label id="wordLabel" for="lexWord">
+          {{pronunciation?'Как произносить':'Слово с ударением'}}
+        </label>
+        <input
+          id="lexWord"
+          ref="input"
+          :value="form.word"
+          @input="form.word=autoAccent($event.target)"
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="100"
+          :placeholder="pronunciation?'со́нце':'Кэ́мбридж'"
+          required
+        />
+        <div id="stressChoices" aria-label="Выберите ударную гласную">
+          <button
+            v-for="word in choices"
+            :key="word"
+            type="button"
+            :aria-pressed="form.word===word"
+            @click="chooseStress(word)"
+          >
+            {{word}}
+          </button>
+        </div>
+        <small>Наберите кавычку после гласной: э&quot; → э́</small>
+        <p class="line">
+          <button class="primary" id="lexSubmit">{{form.old?'Сохранить':'Добавить'}}</button>
+          <button type="button" id="lexCancel" :hidden="!form.key" @click="editWord()">Отмена</button>
+        </p>
       </form>
-    </dialog>
-  </div>
+      <p id="lexError" role="status">{{form.error}}</p>
+      <label>
+        Поиск по словарю
+        <input id="lexSearch" v-model="form.search" type="search" placeholder="Найти слово" />
+      </label>
+      <div id="entries">
+        <div v-for="entry in entries" :key="entry.key" class="line">
+          <button @click="editWord(entry)">
+            {{entry.label}}
+            <small v-if="entry.hint">{{entry.hint}}</small>
+          </button>
+          <button @click="removeWord(entry)" :aria-label="'Удалить '+entry.key">×</button>
+        </div>
+        <template v-if="!entries.length">
+          {{form.search?'Ничего не найдено':'Словарь пока пуст'}}
+        </template>
+      </div>
+      <p class="muted">
+        Нажмите на слово для правки. Правила книги важнее общих. В одном словаре произношение важнее
+        ударения. Для каждой формы слова нужна отдельная запись.
+      </p>
+    </aside>
+  </template>
   <template id="fragment">
-    <article :data-job="state.jobs?.[i]">
+    <article ref="card" :class="{playing:model.playing===i}" :data-job="state.jobs?.[i]">
       <div class="line">
         <input
           class="pick"
@@ -271,19 +361,18 @@
           title="Выберите соседние фрагменты для прослушивания, объединения или совместной озвучки"
         />
         <span class="num">№ {{String(i+1).padStart(3,'0')}}</span>
-        <small class="push">
-          {{ rowLabel }}
-        </small>
+        <small class="push">{{ rowLabel }}</small>
         <button
           class="accent"
           :disabled="locked(i)"
-          @click="accent(row,$event)"
+          @click="accent(row,text)"
           title="Поставьте курсор после ударной гласной. Повторное нажатие снимает знак."
         >
           а́ Ударение
         </button>
       </div>
       <textarea
+        ref="text"
         maxlength="240"
         rows="2"
         :aria-label="'Текст фрагмента '+(i+1)"
@@ -320,6 +409,7 @@
           />
         </label>
         <audio
+          ref="player"
           controls
           preload="none"
           @play="stopListening()"

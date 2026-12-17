@@ -1,84 +1,31 @@
-import { createApp, computed, onMounted } from './vue.js'
-import { model, api, task, options, book, chapter, voice, bindSelectors } from './core.js'
-import {
-  initEditor,
-  draw,
-  save,
-  openChapter,
-  FragmentRow,
-  locked,
-  chosen,
-  adjacent,
-  listen,
-  stopListening,
-  generate,
-  mergeRows,
-  checkpoint,
-  clearAudio,
-  restore,
-} from './editor.js'
-import { loadBook, initLibrary } from './library.js'
-import { startQueue, cancelJob, items, summary } from './queue.js'
+import { createApp, onMounted, ref } from './vue.js'
+import { model, api, task, book, chapter, voice, useEvent } from './core.js'
+import { draw, save, openChapter, ChapterEditor, EditorControls } from './editor.js'
+import { loadBook, LibraryPanel } from './library.js'
+import { QueuePanel } from './queue.js'
+import { LexiconPanel } from './lexicon.js'
 
 createApp({
-  components: { FragmentRow },
+  components: { ChapterEditor, EditorControls, LibraryPanel, QueuePanel, LexiconPanel },
   setup() {
-    let jump, lexicon
-    const state = computed(() => model.state)
-    const stopping = computed(() => model.batches?.[state.value?.id]?.cancelled)
-    const ready = computed(() => state.value?.rows.filter((r) => r.audio).length || 0)
-    const buildLabel = computed(() => {
-      if (state.value?.active) return 'Озвучка в фоне'
-      return ready.value === model.drafts.length ? 'Собрать главу' : 'Озвучить и собрать'
+    useEvent(window, 'beforeunload', (event) => {
+      if (model.dirty || model.busy) {
+        event.preventDefault()
+        event.returnValue = ''
+      }
     })
-    const allLocked = computed(() => model.drafts.every((_, i) => locked(i)))
-    onMounted(() => {
-      bindSelectors()
-      lexicon = initEditor()
-      initLibrary()
-      jump = startQueue({ draw, save })
-      document.getElementById('startup').remove()
-      start()
-    })
-    return {
-      model,
-      state,
-      stopping,
-      ready,
-      buildLabel,
-      allLocked,
-      chosen,
-      adjacent,
-      listen,
-      stopListening,
-      generate,
-      mergeRows,
-      checkpoint,
-      clearAudio,
-      restore,
-      cancelJob,
-      items,
-      summary,
-      jump: (batch, index) => jump(batch, index),
-      chooseStress: (word) => lexicon.chooseStress(word),
-      editWord: (entry) => lexicon.editWord(entry.word, entry.key),
-      removeWord: (entry) => lexicon.removeWord(entry),
-    }
+    onMounted(start)
+    return { model, draw, save, lexicon: ref(null) }
   },
 }).mount('#studio')
 
 function start() {
-  window.onbeforeunload = (e) => {
-    if (model.dirty || model.busy) {
-      e.preventDefault()
-      e.returnValue = ''
-    }
-  }
   task('Загрузка…', async () => {
     const lib = await api('library')
-    options(book, lib.books)
+    model.books = lib.books
     model.voices = lib.voices
-    options(voice, lib.voices)
+    book.value = lib.books[0] || ''
+    voice.value = lib.voices[0]
     let last
     try {
       last = JSON.parse(localStorage.getItem('audiogen.selection'))
@@ -88,8 +35,10 @@ function start() {
       book.value = last[0]
       voice.value = last[2]
     }
+    if (!book.value) return 'Добавьте книгу FB2 или ZIP'
     await loadBook()
-    if (resume && chapter.options[Number(last[1]) - 1]) chapter.value = last[1]
+    if (resume && Number(last[1]) >= 1 && Number(last[1]) <= model.titles.length)
+      chapter.value = Number(last[1])
     await openChapter()
   })
 }
