@@ -410,3 +410,39 @@ print(json.dumps(studio.api('restore',state)))"""
             self.assertEqual(len(rendered), 5)
             self.assertIn("Рассвет.", rendered)
             self.assertEqual(studio.api("enqueue-book", dict(args, chapters="all"))["ready"], [1,2,3])
+
+    def test_fragment_voice_and_cleanup(self):
+        calls = []
+        def fake(lines, path, voice, rate):
+            calls.append(voice)
+            with wave.open(str(path), "wb") as out:
+                out.setparams((1, 2, 24000, 0, "NONE", ""))
+                out.writeframes(bytes([len(calls), 0]))
+
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)), patch.object(studio, "WINDOWS", True), patch.object(studio, "render", fake):
+            args = dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1)
+            data = studio.api("generate", studio.open_chapter(args))
+            folder = Path(root) / data["id"]
+            original, other = [folder / r["audio"] for r in data["rows"]]
+            neighbor = other.read_bytes()
+            data["rows"][0]["speaker"] = studio.VOICES[1]
+            data = studio.api("save", dict(data, checkpoint=True))
+            self.assertIsNone(data["rows"][0]["audio"])
+            self.assertTrue(original.exists())
+            data = studio.api("generate", data)
+            self.assertEqual(calls[-1], studio.VOICES[1])
+            self.assertFalse(original.exists())
+            self.assertEqual(other.read_bytes(), neighbor)
+            new = folder / data["rows"][0]["audio"]
+            previous = new.read_bytes()
+            data = studio.api("generate", dict(data, index=0))
+            self.assertNotEqual(new.read_bytes(), previous)
+            self.assertEqual(len(list(folder.glob("0-*.wav"))), 1)
+            unrelated = folder / "unrelated.wav"
+            unrelated.touch()
+            clean = studio.api("clear-audio", data)
+            self.assertTrue(unrelated.exists())
+            self.assertTrue(clean["saved"])
+            self.assertFalse(clean["compiled"])
+            self.assertFalse(any(row["audio"] for row in clean["rows"]))
+            self.assertEqual(studio.open_chapter(args)["rows"][0]["speaker"], studio.VOICES[1])
