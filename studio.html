@@ -103,8 +103,10 @@ body.lexOpen footer{left:315px}
 <div id="batchReport" hidden role="status" class="line"><span class="push" id="batchText"></span><button aria-label="Закрыть отчёт" id="dismissReport">×</button></div>
 <section id="import" hidden aria-live="polite"><div class="line"><strong id="phase" class="push"></strong><span id="counts"></span></div><progress id="bar" aria-label="Обработка книги"></progress></section>
 <h1 id="heading">Подготовка текста…</h1><div class="line"><small id="stats" class="push"></small><button id="clearAudio" class="cancel">Очистить кеш озвучки</button><a id="download" hidden download>Скачать MP3 ↓</a></div>
+<p><label><input id="continuous" style="width:auto" type="checkbox"> Связное чтение для главы и книги</label>
+<small> · До 4 соседних фрагментов одним дублем. Проверьте разделение на слух.</small></p>
 <div id="list"></div></main>
-<footer><span id="msg" role="status"></span><button class="cancel" id="stopChapter" hidden>Отменить главу</button><button id="merge" hidden>Объединить</button><button id="restore" hidden>Восстановить</button><button id="save">Сохранить главу</button><button class="primary" id="build">Собрать главу</button></footer>
+<footer><span id="msg" role="status"></span><button class="cancel" id="stopChapter" hidden>Отменить главу</button><button id="together" hidden>Озвучить вместе</button><button id="merge" hidden>Объединить</button><button id="restore" hidden>Восстановить</button><button id="save">Сохранить главу</button><button class="primary" id="build">Собрать главу</button></footer>
 <dialog id="batchDialog" aria-labelledby="batchTitle">
 <h2 id="batchTitle">Озвучить главы</h2>
 <strong id="batchInfo"></strong>
@@ -123,7 +125,7 @@ body.lexOpen footer{left:315px}
 <button value="reset">Сбросить до нормализованного текста</button>
 <button value="cancel">Отмена</button>
 </form></dialog>
-<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения"><span class="num"></span><small class="push"></small><button class="accent" title="Поставьте курсор после ударной гласной. Повторное нажатие снимает знак.">а́ Ударение</button></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label>Голос фрагмента<select class="speaker"></select></label><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="cancel" hidden>Отменить</button><button class="gen"></button></div></article></template>
+<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения или совместной озвучки"><span class="num"></span><small class="push"></small><button class="accent" title="Поставьте курсор после ударной гласной. Повторное нажатие снимает знак.">а́ Ударение</button></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label>Голос фрагмента<select class="speaker"></select></label><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="cancel" hidden>Отменить</button><button class="gen"></button></div></article></template>
 <script>
 const $=id=>document.getElementById(id), book=$('book'), chapter=$('chapter'), voice=$('voice')
 let state, dirty=false, busy=false, selection
@@ -320,7 +322,7 @@ function draw(s){
   for(const opt of voice.options)if(opt.value!==s.voice||opt.value===r.speaker)speaker.add(new Option(opt.value,opt.value))
   speaker.value=r.speaker||''
   speaker.onchange=()=>t.oninput()
-  q('.pick').setAttribute('aria-label','Выбрать фрагмент '+(i+1)+' для объединения')
+  q('.pick').setAttribute('aria-label','Выбрать фрагмент '+(i+1)+' для объединения или совместной озвучки')
   q('.pick').onchange=updateMerge
   q('.num').textContent='№ '+String(i+1).padStart(3,'0')
   t.title='Выделите слово и нажмите правую кнопку мыши, чтобы добавить его в словарь'
@@ -395,10 +397,13 @@ function chosen(){
 }
 function updateMerge(){
  const ids=chosen(), button=$('merge')
+ $('together').hidden=ids.length<2
+ $('together').disabled=ids.length>4||ids.at(-1)-ids[0]+1!==ids.length
  button.hidden=!ids.length
  button.disabled=ids.length<2||ids.at(-1)-ids[0]+1!==ids.length
  button.textContent=button.disabled?'Выберите соседние фрагменты':'Объединить ('+ids.length+')'
 }
+$('together').onclick=()=>generate(undefined,chosen())
 $('merge').onclick=()=>task('Объединение…',async()=>{
  const ids=chosen()
  await save(ids)
@@ -505,6 +510,7 @@ function jump(batch,index){
 async function cancelJob(id,index){
  const batch=batches?.[id]
  if(!batch)return status('Задание уже завершено или нет связи с очередью',true)
+ if(index!==undefined&&batch.groups?.some(g=>g.includes(index))&&!confirm('Отменить общий дубль выбранных фрагментов?'))return
  if(index===undefined&&!confirm('Отменить озвучку главы '+batch.chapter+' · '+batch.book+' ('+batch.voice+')? Готовые фрагменты сохранятся.'))return
  try{
   await api('cancel',{id,version:batch.version,index})
@@ -564,9 +570,9 @@ function connect(){
  }
 }
 connect()
-function generate(index){task('Подготовка очереди…',async()=>{
+function generate(index,group){task('Подготовка очереди…',async()=>{
  await save()
- draw(await api('enqueue',{id:state.id,version:state.version,index}))
+ draw(await api('enqueue',{id:state.id,version:state.version,index,group,continuous:index===undefined&&$('continuous').checked}))
 })}
 function selectedChapters(){
  return Array.from($('chapterChoices').querySelectorAll('input:checked'),box=>Number(box.value))
@@ -599,7 +605,7 @@ function submitChapters(chapters){
  $('batchDialog').close()
  task('Подготовка глав к озвучке…',async()=>{
   await save()
-  const result=await api('enqueue-book',{book:book.value,voice:voice.value,chapters})
+  const result=await api('enqueue-book',{book:book.value,voice:voice.value,chapters,continuous:$('continuous').checked})
   const failed=Object.entries(result.failed).map(([n,why])=>'Глава '+n+' — '+why)
   $('batchText').textContent=[book.value,voice.value,'Добавлено глав '+result.queued.length,
    'Уже готовы '+result.ready.length,'Уже в работе '+result.active.length,...failed].join(' · ')
