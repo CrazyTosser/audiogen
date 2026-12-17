@@ -13,3 +13,5 @@ studio_app/__pycache__/
 !static/*.css
 !static/*.js
 !static/vue.LICENSE
+!static/components/
+!static/components/*.js

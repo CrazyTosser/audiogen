@@ -35,10 +35,17 @@ class Editor(unittest.TestCase):
                 self.assertIn('type="module" src="/static/main.js"', page)
                 self.assertIn('href="/static/studio.css"', page)
                 self.assertEqual(get("/static/studio.css")[0], "text/css")
-                for module in ("main", "core", "library", "editor", "lexicon", "playback", "queue", "vue"):
+                for module in ("main", "core", "library", "editor", "playback", "queue", "vue"):
                     mime, source = get(f"/static/{module}.js")
                     self.assertEqual(mime, "text/javascript")
                     self.assertTrue(source.strip())
+                self.assertNotIn("<template", page)
+                for component in ("App", "LibraryPanel", "BatchDialog", "VoiceDialog", "QueuePanel",
+                                  "LexiconPanel", "ChapterEditor", "FragmentRow", "EditorControls"):
+                    mime, source = get(f"/static/components/{component}.js")
+                    self.assertEqual(mime, "text/javascript")
+                    self.assertIn("template:", source)
+                    self.assertNotIn("template: '#", source)
                 import base64
                 import hashlib
                 mime, fallback = get("/static/vue-3.5.13.global.prod.js")

@@ -1,6 +1,6 @@
-import { model, api, task, useEvent, autoAccent } from './core.js'
-import { ref, reactive, watch, computed, nextTick } from './vue.js'
-import { save, draw } from './editor.js'
+import { model, api, task, useEvent, autoAccent } from '../core.js'
+import { ref, reactive, watch, computed, nextTick } from '../vue.js'
+import { save, draw } from '../editor.js'
 
 function selectedRussianWord(input) {
   const { value, selectionStart: start, selectionEnd: end } = input
@@ -15,8 +15,121 @@ function selectedRussianWord(input) {
 }
 
 const fold = (s) => s.toLowerCase().replace(/\u0301/g, '')
-export const LexiconPanel = {
-  template: '#lexicon-panel',
+export default {
+  name: 'LexiconPanel',
+  template: /* html */ `
+    <div
+      id="wordMenu"
+      ref="menu"
+      :hidden="!target"
+      :style="position"
+      @keydown="keydown"
+      role="group"
+      aria-labelledby="selectedWord"
+    >
+      <strong id="selectedWord">«{{target?.word}}»</strong>
+      <button @click="useWord('book','stress')">Ударение · Эта книга</button>
+      <button @click="useWord('book','pronunciation')">Произношение · Эта книга</button>
+      <button @click="useWord('global','stress')">Ударение · Все книги</button>
+      <button @click="useWord('global','pronunciation')">Произношение · Все книги</button>
+    </div>
+    <aside id="lex" :hidden="!model.lexOpen">
+      <div class="line">
+        <h2>Словари</h2>
+        <button id="lexClose" @click="model.lexOpen=false" aria-label="Скрыть словарь">×</button>
+      </div>
+      <form id="lexForm" @submit.prevent="submit" :inert="model.busy">
+        <label>
+          Область действия
+          <select id="lexScope" v-model="form.scope" @change="switchSection(form.section)">
+            <option value="book">Эта книга</option>
+            <option value="global">Все книги</option>
+          </select>
+        </label>
+        <p id="lexBook">{{form.scope==='book'?model.state?.book:'Общий словарь'}} · {{words.length}}</p>
+        <div id="sections">
+          <button
+            type="button"
+            id="stress"
+            :aria-pressed="form.section==='stress'"
+            @click="switchSection('stress')"
+          >
+            Ударения
+          </button>
+          <button
+            type="button"
+            id="pronunciation"
+            :aria-pressed="form.section==='pronunciation'"
+            @click="switchSection('pronunciation')"
+          >
+            Произношение
+          </button>
+        </div>
+        <label id="sourceLabel" :hidden="!pronunciation">
+          Слово в тексте
+          <input
+            id="lexSource"
+            v-model="form.source"
+            :required="pronunciation"
+            maxlength="100"
+            placeholder="солнце"
+            autocomplete="off"
+          />
+        </label>
+        <label id="wordLabel" for="lexWord">
+          {{pronunciation?'Как произносить':'Слово с ударением'}}
+        </label>
+        <input
+          id="lexWord"
+          ref="input"
+          :value="form.word"
+          @input="form.word=autoAccent($event.target)"
+          autocomplete="off"
+          spellcheck="false"
+          maxlength="100"
+          :placeholder="pronunciation?'со́нце':'Кэ́мбридж'"
+          required
+        />
+        <div id="stressChoices" aria-label="Выберите ударную гласную">
+          <button
+            v-for="word in choices"
+            :key="word"
+            type="button"
+            :aria-pressed="form.word===word"
+            @click="chooseStress(word)"
+          >
+            {{word}}
+          </button>
+        </div>
+        <small>Наберите кавычку после гласной: э&quot; → э́</small>
+        <p class="line">
+          <button class="primary" id="lexSubmit">{{form.old?'Сохранить':'Добавить'}}</button>
+          <button type="button" id="lexCancel" :hidden="!form.key" @click="editWord()">Отмена</button>
+        </p>
+      </form>
+      <p id="lexError" role="status">{{form.error}}</p>
+      <label>
+        Поиск по словарю
+        <input id="lexSearch" v-model="form.search" type="search" placeholder="Найти слово" />
+      </label>
+      <div id="entries">
+        <div v-for="entry in entries" :key="entry.key" class="line">
+          <button @click="editWord(entry)">
+            {{entry.label}}
+            <small v-if="entry.hint">{{entry.hint}}</small>
+          </button>
+          <button @click="removeWord(entry)" :aria-label="'Удалить '+entry.key">×</button>
+        </div>
+        <template v-if="!entries.length">
+          {{form.search?'Ничего не найдено':'Словарь пока пуст'}}
+        </template>
+      </div>
+      <p class="muted">
+        Нажмите на слово для правки. Правила книги важнее общих. В одном словаре произношение важнее
+        ударения. Для каждой формы слова нужна отдельная запись.
+      </p>
+    </aside>
+  `,
   setup(_, { expose }) {
     const form = reactive({
       scope: 'book',

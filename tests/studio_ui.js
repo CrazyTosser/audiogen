@@ -4,8 +4,12 @@ window.WebSocket = class {
     window.queueSocket = this
   }
 }
-window.onerror = (message) => (document.title = 'Error: ' + message)
-window.onunhandledrejection = (e) => (document.title = 'Error: ' + e.reason)
+function finish(message) {
+  document.title = message
+  fetch('/test-done')
+}
+window.onerror = (message) => finish('Error: ' + message)
+window.onunhandledrejection = (e) => finish('Error: ' + e.reason)
 const get = (id) => document.getElementById(id)
 function check(ok, message) {
   if (!ok) throw Error(message)
@@ -116,6 +120,6 @@ async function run() {
   get('book').dispatchEvent(new Event('change'))
   await idle()
   check(model.state.book === 'demo.fb2' && rows().length === 2, 'Book selection')
-  document.title = 'Studio UI passed'
+  finish('Studio UI passed')
 }
 run()

@@ -27,7 +27,11 @@ STATIC_DIR = APP_DIR / "static"
 ASSETS = {
     "/": (APP_DIR / "studio.html", "text/html"),
     "/static/studio.css": (STATIC_DIR / "studio.css", "text/css"),
-    **{f"/static/{file.name}": (file, "text/javascript") for file in STATIC_DIR.glob("*.js")},
+    **{
+        f"/static/{file.relative_to(STATIC_DIR).as_posix()}": (file, "text/javascript")
+        for pattern in ("*.js", "components/*.js")
+        for file in STATIC_DIR.glob(pattern)
+    },
 }
 
 
