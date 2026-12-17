@@ -32,6 +32,30 @@ class Pipeline(unittest.TestCase):
                     self.assertEqual(w.getnframes(), 2)
                     self.assertEqual(w.readframes(2), bytes([0, 0, 1, 0]))
 
+                read = Path.read_bytes
+                def changed(path):
+                    return read(path) + (b"# changed" if path.name == "neural.py" else b"")
+                with patch.object(Path, "read_bytes", changed), self.assertRaises(RuntimeError):
+                    neural.run(book, "Ryan", root)
+                self.assertEqual(len(list(root.glob("*/parts"))), 2)
+
+    def test_resume_after_empty_first_chapter(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "revision.txt").write_text("test")
+            book = root / "test.fb2"
+            book.touch()
+            with patch.object(neural, "WEIGHTS", root), patch.object(neural, "chapters", return_value=[[], ["Hello"]]), patch.object(neural, "fragments", lambda lines, *_: [(x, 0) for x in lines]), patch.object(neural, "ProcessPoolExecutor", side_effect=RuntimeError):
+                with self.assertRaises(RuntimeError):
+                    neural.run(book, "Ryan", root)
+                cache = next(root.glob("*/parts"))
+                with wave.open(str(cache / "2-0.wav"), "wb") as w:
+                    w.setparams((1, 2, 24000, 0, "NONE", ""))
+                    w.writeframes(bytes(2))
+                neural.run(book, "Ryan", root)
+                neural.run(book, "Ryan", root)
+                self.assertTrue((cache.parent / "0002.wav").exists())
+
     def test_normalize(self):
         from preparation import normalize
         self.assertEqual(normalize("№ 42, т. е. 21 км и 12%..."),
