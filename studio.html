@@ -102,7 +102,7 @@ footer{gap:8px}main{padding-bottom:185px}
 <div id="entries"></div>
 <p class="muted">Нажмите на слово для правки. Правила книги важнее общих. В одном словаре произношение важнее ударения. Для каждой формы слова нужна отдельная запись.</p>
 </aside>
-<header><button id="lexToggle" aria-controls="lex" aria-expanded="false">☰ Словарь</button><b>AudioGen</b><span> / Студия озвучки</span><details id="queue"><summary>Очередь <span id="count">…</span></summary>
+<header><button id="lexToggle" aria-controls="lex" aria-expanded="false">☰ Словарь</button><b>AudioGen</b><span id="runtime">Студия озвучки</span><details id="queue"><summary>Очередь <span id="count">…</span></summary>
 <div id="panel"><div id="summary" role="status">Подключение…</div><div id="jobs"></div></div></details></header>
 <main id="main"><nav><label>Книга<select id="book"></select></label><label>Глава<select id="chapter"></select></label><label>Голос<select id="voice"></select></label><button id="batch" style="align-self:end">Озвучить главы…</button><button id="add" class="primary">＋ Добавить FB2 / ZIP</button><input id="file" type="file" accept=".fb2,.fb2.zip,.zip" hidden></nav>
 <div id="batchReport" hidden role="status" class="line"><span class="push" id="batchText"></span><button aria-label="Закрыть отчёт" id="dismissReport">×</button></div>
@@ -669,11 +669,26 @@ function renderQueue(){
 $('queue').ontoggle=()=>{if(batches)renderQueue()}
 document.addEventListener('click',e=>{if(!$('queue').contains(e.target))$('queue').open=false})
 document.addEventListener('keydown',e=>{if(e.key==='Escape')$('queue').open=false})
+let runtimeTimer
+function updateRuntime(){
+ if(runtimeTimer)return
+ runtimeTimer=setTimeout(async()=>{
+  runtimeTimer=null
+  try{
+   const info=await api('runtime')
+   const stats=info.workers.sort((a,b)=>a.gpu-b.gpu)
+   $('runtime').textContent=info.engine+(info.chapters?' · Глав в работе '+info.chapters:' · Очередь пуста')+
+    (stats.length?' · Последний RTF: '+stats.map(w=>'GPU '+w.gpu+' — '+w.rtf).join(' / '):'')
+   $('runtime').title=['Старт сервера '+new Date(info.started*1000).toLocaleString(),...stats.map(w=>
+    'GPU '+w.gpu+' · PID '+w.pid+' · '+w.peak+' МиБ · '+w.audio+' с аудио за '+w.elapsed+' с · '+new Date(w.completed*1000).toLocaleTimeString())].join('\n')
+  }catch{$('runtime').textContent='Статус недоступен'}
+ },350)
+}
 function connect(){
  const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/progress')
- ws.onmessage=e=>{batches=JSON.parse(e.data);renderQueue();syncChapter()}
+ ws.onmessage=e=>{updateRuntime();batches=JSON.parse(e.data);renderQueue();syncChapter()}
  ws.onclose=()=>{
-  batches=null;$('count').textContent='…';$('jobs').replaceChildren()
+  $('runtime').textContent='Нет связи с сервером';batches=null;$('count').textContent='…';$('jobs').replaceChildren()
   $('summary').textContent='Восстанавливаем соединение…'
   setTimeout(connect,1500)
  }

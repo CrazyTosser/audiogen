@@ -1,0 +1,22 @@
+services:
+  benchmark:
+    profiles: [bench]
+    build:
+      context: .
+      additional_contexts:
+        reader: service:reader
+    network_mode: none
+    environment:
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - ../models:/models:ro
+      - ../books:/books:ro
+      - ../output/bench:/results
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${BENCH_GPU:-0}"]
+              capabilities: [gpu]

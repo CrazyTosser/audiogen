@@ -39,15 +39,30 @@ SAMPLING = dict(temperature=0.65, top_p=0.9, subtalker_temperature=0.7,
 
 
 def initialize(index):
-    global model
+    global model, gpu_index
+    gpu_index = index
     import torch
     from qwen_tts import Qwen3TTSModel
+    if not torch.cuda.is_available() or torch.cuda.device_count() <= index:
+        raise RuntimeError(f"CUDA worker {index} unavailable, visible GPUs: {torch.cuda.device_count()}")
     torch.cuda.set_device(index)
+    torch.set_num_threads(2)
+    attention = os.getenv("AUDIOGEN_ATTN", "sdpa")
+    if attention not in ("sdpa", "eager"):
+        raise ValueError("AUDIOGEN_ATTN must be sdpa or eager")
     log.debug("model.load gpu=%s device=%s", index, torch.cuda.get_device_name(index))
     model = Qwen3TTSModel.from_pretrained(
         str(WEIGHTS), device_map=f"cuda:{index}", dtype=torch.bfloat16,
-        attn_implementation="eager")
-    log.debug("model.ready gpu=%s", index)
+        attn_implementation=attention)
+    core = model.model
+    core.eval()
+    for name, module in (("generator", core), ("codec", core.speech_tokenizer.model)):
+        devices = {str(param.device) for param in module.parameters()}
+        if devices != {f"cuda:{index}"}:
+            raise RuntimeError(f"{name} expected cuda:{index}, found {devices}")
+        log.info("model.device gpu=%d component=%s dtype=%s", index, name, next(module.parameters()).dtype)
+    log.info("model.ready gpu=%s attention=%s allocated_mib=%.0f", index, attention,
+             torch.cuda.memory_allocated(index) / 2**20)
 
 
 def narration_prompt(text):
@@ -73,20 +88,30 @@ def narration_prompt(text):
     return plain(text).strip(), style
 
 
-def render_qwen(text, speaker, job=""):
-    import numpy as np
+def prepare_take(text):
     text, style = narration_prompt(text)
     syllables = len(re.findall("[аеёиоуыэюя]", text, re.I))
     short = 1 <= syllables <= 4 and len(text.split()) <= 3 and len(text) <= 24
     if short and text[-1].isalnum():
         text += "."
+    return text, style, syllables, short
+
+
+def render_qwen(text, speaker, job="", *, generate=None, first_take=None):
+    import numpy as np
+    if generate is None:
+        generate = model.generate_custom_voice
+    text, style, syllables, short = prepare_take(text)
     target = .20 + .24 * syllables
     best = None
     for attempt in range(3 if short else 1):
         log.debug("tts.attempt job=%s attempt=%d short=%s", job, attempt+1, short)
-        audio, rate = model.generate_custom_voice(
-            text=text, language="Russian", speaker=speaker, instruct=style, **SAMPLING)
-        samples = audio[0]
+        if attempt == 0 and first_take is not None:
+            samples, rate = first_take
+        else:
+            audio, rate = generate(
+                text=text, language="Russian", speaker=speaker, instruct=style, **SAMPLING)
+            samples = audio[0]
         log.debug("tts.output job=%s samples=%d rate=%d", job, samples.size, rate)
         if not samples.size or not np.isfinite(samples).all():
             continue
@@ -117,11 +142,21 @@ def synthesize(text, path, speaker):
     import soundfile as sf
     start = time.monotonic()
     log.debug("tts.start path=%s voice=%s chars=%d", path, speaker, len(text))
-    samples, rate = render_qwen(text, speaker, path.name)
+    import torch
+    torch.cuda.reset_peak_memory_stats(gpu_index)
+    with torch.inference_mode():
+        samples, rate = render_qwen(text, speaker, path.name)
     temp = path.with_suffix(".tmp.wav")
     sf.write(temp, samples, rate, subtype="PCM_16")
     temp.replace(path)
-    log.debug("tts.saved path=%s duration=%.3f elapsed=%.3f", path, len(samples)/rate, time.monotonic()-start)
+    elapsed = time.monotonic() - start
+    duration = len(samples) / rate
+    log.info("tts.saved path=%s duration=%.3f elapsed=%.3f gpu=%d rtf=%.2f peak_mib=%.0f",
+             path, duration, elapsed, gpu_index, elapsed / duration,
+             torch.cuda.max_memory_allocated(gpu_index) / 2**20)
+    return dict(gpu=gpu_index, pid=os.getpid(), audio=round(duration, 2), elapsed=round(elapsed, 2),
+                peak=round(torch.cuda.max_memory_allocated(gpu_index)/2**20), rtf=round(elapsed/duration, 2))
+
 
 
 def join(parts, target, gaps=None):
