@@ -170,7 +170,14 @@ def join(parts, target, gaps=None):
                     out.setparams(src.getparams())
                 if src.getparams()[:3] != out.getparams()[:3] or not src.getnframes():
                     raise ValueError(path)
-                out.writeframes(src.readframes(src.getnframes()))
+                remaining = src.getnframes()
+                frame_size = src.getnchannels() * src.getsampwidth()
+                while remaining:
+                    chunk = src.readframes(min(remaining, 16384))
+                    if not chunk or len(chunk) % frame_size:
+                        raise ValueError(f"Truncated WAV: {path}")
+                    out.writeframesraw(chunk)
+                    remaining -= len(chunk) // frame_size
                 if gaps and i + 1 < len(parts):
                     frames = round(src.getframerate() * gaps[i] / 1000)
                     out.writeframes(bytes(frames * src.getnchannels() * src.getsampwidth()))

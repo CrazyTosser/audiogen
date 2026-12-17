@@ -430,6 +430,25 @@ def take_groups(state, selected):
 
 
 def run_take(folder, state, indices, strict):
+    try:
+        synthesize_group(folder, state, indices, strict)
+    except Exception as exc:
+        key = folder.name
+        with lock:
+            batch = batches[key]
+            failures = batch.setdefault("failures", {})
+            for i in indices:
+                if (batch["tokens"].get(i) == state["version"]
+                        and progress[key][i] not in ("done", "cancelled")):
+                    progress[key][i] = "failed"
+                    failures[i] = str(exc) or type(exc).__name__
+            if failures:
+                errors[key] = next(iter(failures.values()))
+            notify_queue()
+        raise
+
+
+def synthesize_group(folder, state, indices, strict):
     if len(indices) > 1:
         try:
             return continuous_take(folder, state, indices)
@@ -664,6 +683,7 @@ def api(action, data):
             return view(folder, state)
         occupied = {i for i, job in progress.get(key, {}).items() if job in ("queued", "running")}
         index = data.get("index")
+        accents_changed = action in ("generate", "enqueue") and key not in busy and apply_accents(state)
         group = data.get("group") if action in ("generate", "enqueue") else None
         if group is not None:
             if (index is not None or not isinstance(group, list) or not 2 <= len(group) <= 4
@@ -721,7 +741,7 @@ def api(action, data):
             raise ValueError("Неизвестное действие")
         if key not in busy:
             errors.pop(key, None)
-        if action == "save":
+        if action == "save" or accents_changed:
             (folder / "chapter.wav").unlink(missing_ok=True)
         state["version"] += 1
         save(folder, state)
@@ -744,6 +764,13 @@ def api(action, data):
         for i in selected:
             log.debug("job.queued id=%s run=%d fragment=%d", key, state["version"], i+1)
         batch["tokens"].update(dict.fromkeys(selected, state["version"]))
+        failures = batch.setdefault("failures", {})
+        for i in selected:
+            failures.pop(i, None)
+        if failures:
+            errors[key] = next(iter(failures.values()))
+        else:
+            errors.pop(key, None)
         log.debug("queue.add book=%s chapter=%d id=%s run=%d voice=%s fragments=%d", state["book"], state["chapter"], key, state["version"], state["voice"], len(selected))
         batch["speakers"].update({i: rows[i].get("speaker") or state["voice"] for i in selected})
         batch["audio"].update({i: paths[i].name for i in selected})
@@ -761,12 +788,14 @@ def process_chapter(folder, state, groups, strict):
     try:
         with ThreadPoolExecutor(2) as executor:
             jobs = [executor.submit(run_take, folder, state, group, strict) for group in groups]
-            for job in jobs:
-                job.result()
+            # Task failures are recorded by run_take against the original token.
+        for job in jobs:
+            job.result()
     except Exception as exc:
         log.exception("chapter.failed id=%s", key)
         with lock:
-            errors[key] = str(exc) or type(exc).__name__
+            if any(live(key, i, state["version"]) for group in groups for i in group):
+                errors[key] = str(exc) or type(exc).__name__
         raise
     finally:
         with lock:
@@ -839,7 +868,31 @@ def export_mp3(source, target, state):
     log.debug("mp3.done id=%s bytes=%d", source.parent.name, target.stat().st_size)
 
 
+class StudioServer(ThreadingHTTPServer):
+    def __init__(self, address, handler, limit=64):
+        self.slots = threading.BoundedSemaphore(limit)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30
+
     def stream_progress(self):
         self.close_connection = True
         host = self.headers.get("Host")
@@ -945,11 +998,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
         self.send_error(404)
 
-    def upload(self):
-        size = int(self.headers.get("Content-Length", 0))
-        if self.headers.get("Content-Type") != "application/octet-stream" or not 0 < size <= MAX_BOOK:
-            return self.send_error(413)
-        raw = self.rfile.read(size)
+    def upload(self, raw):
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -968,12 +1017,27 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path == "/progress":
             return self.send_error(405)
-        if self.path == "/upload":
-            return self.upload()
-        if self.headers.get("Content-Type") != "application/json" or int(self.headers.get("Content-Length", 0)) > 8000000:
+        upload = self.path == "/upload"
+        lengths = self.headers.get_all("Content-Length", [])
+        if (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,18}", lengths[0])
+                or "Transfer-Encoding" in self.headers):
+            return self.send_error(400)
+        size = int(lengths[0])
+        if size > (MAX_BOOK if upload else 8000000):
+            return self.send_error(413)
+        mime = "application/octet-stream" if upload else "application/json"
+        if not size or self.headers.get("Content-Type") != mime:
             return self.send_error(400)
         try:
-            result = api(self.path[1:], json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            raw = self.rfile.read(size)
+        except socket.timeout:
+            return self.send_error(408)
+        if len(raw) != size:
+            return self.send_error(400)
+        if upload:
+            return self.upload(raw)
+        try:
+            result = api(self.path[1:], json.loads(raw))
         except Exception as exc:
             traceback.print_exc()
             return self.send(json.dumps(str(exc) or type(exc).__name__).encode(), "application/json", 400)
@@ -981,4 +1045,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1" if WINDOWS else "0.0.0.0", 8765), Handler).serve_forever()
+    StudioServer(("127.0.0.1" if WINDOWS else "0.0.0.0", 8765), Handler).serve_forever()
