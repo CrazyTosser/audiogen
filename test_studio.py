@@ -505,3 +505,39 @@ print(json.dumps(studio.api('restore',state)))"""
             cleared = studio.api("accent", dict(manual, old="утро́", word=""))
             self.assertFalse(cleared["accents"])
             self.assertTrue(cleared["saved"])
+
+    def test_dictionary_scopes_and_pronunciation(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "ROOT", Path(root)), patch.object(studio, "OUT", Path(root)/"output"):
+            books = Path(root)/"books"
+            books.mkdir()
+            for name in ("А", "Б"):
+                (books/f"{name}.fb2").write_text(f"<FictionBook><body><p>Солнце и замок.</p><p>{name}</p></body></FictionBook>", encoding="utf8")
+            def read(name):
+                return studio.open_chapter(dict(book=name+".fb2", chapter=1, voice=studio.VOICES[0]))
+            a = read("А")
+            self.assertEqual(a["rows"][0]["spoken"], "Со́нце и замок.")
+            a = studio.api("accent", dict(a, scope="global", word="за́мок"))
+            self.assertEqual(read("Б")["rows"][0]["spoken"], "Со́нце и за́мок.")
+            a = studio.api("accent", dict(a, scope="book", word="замо́к"))
+            a = studio.api("accent", dict(a, scope="book", section="pronunciation", source="солнце", word="со́нцэ"))
+            self.assertEqual(a["rows"][0]["text"], "Солнце и замок.")
+            self.assertEqual(a["rows"][0]["spoken"], "Со́нцэ и замо́к.")
+            self.assertEqual(read("Б")["rows"][0]["spoken"], "Со́нце и за́мок.")
+            a = studio.api("accent", dict(a, section="pronunciation", oldKey="солнце", old="со́нцэ", word=""))
+            self.assertEqual(a["rows"][0]["spoken"], "Со́нце и замо́к.")
+            a = studio.api("accent", dict(a, word="со́лнце"))
+            self.assertEqual(a["rows"][0]["spoken"], "Со́лнце и замо́к.")
+            b = studio.api("accent", dict(read("Б"), scope="global", section="pronunciation", oldKey="солнце", old="со́нце", word=""))
+            self.assertEqual(b["rows"][0]["spoken"], "Солнце и за́мок.")
+            self.assertEqual(read("А")["rows"][0]["spoken"], "Со́лнце и замо́к.")
+
+    def test_legacy_dictionary(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)):
+            path = studio.accent_file("demo.fb2")
+            path.parent.mkdir()
+            path.write_text('{"утро":"у́тро"}', encoding="utf8")
+            data = studio.open_chapter(dict(book="demo.fb2", voice=studio.VOICES[0], chapter=1))
+            self.assertEqual(data["rows"][0]["spoken"], "У́тро")
+            data = studio.api("accent", dict(data, section="pronunciation", source="город", word="го́рат"))
+            self.assertEqual(data["lexicons"]["book"]["stress"], {"утро":"у́тро"})
+            self.assertEqual(data["rows"][0]["spoken"], "У́тро")
