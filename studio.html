@@ -59,12 +59,20 @@ body.lexOpen footer{left:315px}
 #lexToggle{background:transparent;color:white;border-color:#ffffff60}
 #lexToggle[aria-expanded=true]{background:#e2f1e4;color:#153e36}
 @media(max-width:980px){body.lexOpen{padding-left:0}body.lexOpen footer{left:0}#lex{box-shadow:4px 0 36px #10292242}}
+#sections{display:flex;gap:4px;margin:12px 0}
+#sections button{padding:9px 5px;flex:1;font-size:14px}
+#sections [aria-pressed=true]{background:#17604d;color:white}
+#lexScope{width:100%;margin-top:5px}
+#entries small{display:block;color:#946313;font:12px system-ui}
 </style>
 <aside id="lex" hidden>
-<div class="line"><h2>Словарь ударений</h2><button id="lexClose" aria-label="Скрыть словарь">×</button></div>
-<p id="lexBook"></p>
+<div class="line"><h2>Словари</h2><button id="lexClose" aria-label="Скрыть словарь">×</button></div>
 <form id="lexForm">
-<label for="lexWord">Слово с ударением</label>
+<label>Область действия<select id="lexScope"><option value="book">Эта книга</option><option value="global">Все книги</option></select></label>
+<p id="lexBook"></p>
+<div id="sections"><button type="button" id="stress" aria-pressed="true">Ударения</button><button type="button" id="pronunciation" aria-pressed="false">Произношение</button></div>
+<label id="sourceLabel" hidden>Слово в тексте<input id="lexSource" maxlength="100" placeholder="солнце" autocomplete="off"></label>
+<label id="wordLabel" for="lexWord">Слово с ударением</label>
 <input id="lexWord" autocomplete="off" spellcheck="false" maxlength="100" placeholder="Кэ́мбридж" required>
 <small>Наберите кавычку после гласной: э&quot; → э́</small>
 <p class="line"><button class="primary" id="lexSubmit">Добавить</button><button type="button" id="lexCancel" hidden>Отмена</button></p>
@@ -72,7 +80,7 @@ body.lexOpen footer{left:315px}
 <p id="lexError" role="status"></p>
 <label>Поиск по словарю<input id="lexSearch" type="search" placeholder="Найти слово"></label>
 <div id="entries"></div>
-<p class="muted">Нажмите на слово для правки. Словарь действует на все главы и голоса этой книги. Для каждой формы слова нужна отдельная запись.</p>
+<p class="muted">Нажмите на слово для правки. Правила книги важнее общих. В одном словаре произношение важнее ударения. Для каждой формы слова нужна отдельная запись.</p>
 </aside>
 <header><button id="lexToggle" aria-controls="lex" aria-expanded="false">☰ Словарь</button><b>AudioGen</b><span> / Студия озвучки</span><details id="queue"><summary>Очередь <span id="count">…</span></summary>
 <div id="panel"><div id="summary" role="status">Подключение…</div><div id="jobs"></div></div></details></header>
@@ -135,45 +143,70 @@ function autoAccent(input){
  }
 }
 $('lexWord').oninput=e=>autoAccent(e.target)
-let editingWord=''
-function editWord(word=''){
- editingWord=word
+let editingWord='',editingKey='',section='stress'
+function editWord(word='',key=''){
+ editingWord=word;editingKey=key
+ const pronunciation=section==='pronunciation'
+ $('sourceLabel').hidden=!pronunciation
+ $('lexSource').required=pronunciation
+ $('lexSource').value=pronunciation?key:''
+ $('wordLabel').textContent=pronunciation?'Как произносить':'Слово с ударением'
+ $('lexWord').placeholder=pronunciation?'со́нце':'Кэ́мбридж'
  $('lexWord').value=word
  $('lexSubmit').textContent=word?'Сохранить':'Добавить'
  $('lexCancel').hidden=!word
  $('lexError').textContent=''
  if(word)$('lexWord').focus()
 }
+function switchSection(next){
+ section=next
+ for(const name of ['stress','pronunciation'])$(name).setAttribute('aria-pressed',String(name===next))
+ $('lexSearch').value='';editWord();renderLex()
+}
+$('lexScope').onchange=()=>switchSection(section)
+for(const name of ['stress','pronunciation'])$(name).onclick=()=>switchSection(name)
 function renderLex(){
  if(!state)return
  const fold=s=>s.toLowerCase().replace(/\u0301/g,'')
- const search=fold($('lexSearch').value)
- const words=state.accents.filter(w=>fold(w).includes(search)).sort((a,b)=>a.localeCompare(b,'ru'))
- $('lexBook').textContent=state.book+' · '+state.accents.length
+ const search=fold($('lexSearch').value),scope=$('lexScope').value
+ const dict=state.lexicons[scope],local=state.lexicons.book
+ const entries=Object.entries(dict[section]).sort(([a],[b])=>a.localeCompare(b,'ru'))
+ $('lexBook').textContent=(scope==='book'?state.book:'Общий словарь')+' · '+entries.length
  const list=$('entries')
  list.replaceChildren()
- if(!words.length)list.textContent=search?'Ничего не найдено':'Словарь пока пуст'
- for(const word of words){
+ for(const [key,word] of entries){
+  if(!key.includes(search)&&!fold(word).includes(search))continue
   const row=document.createElement('div'),edit=document.createElement('button'),remove=document.createElement('button')
-  row.className='line';edit.textContent=word;edit.onclick=()=>editWord(word)
-  remove.textContent='×';remove.setAttribute('aria-label','Удалить '+word)
-  remove.onclick=()=>{if(confirm('Удалить «'+word+'» из словаря?'))changeWord(word,'')}
+  row.className='line';edit.textContent=section==='stress'?word:key+' → '+word
+  edit.onclick=()=>editWord(word,key)
+  const hint=document.createElement('small')
+  if(scope==='global'&&(local.stress[key]||local.pronunciation[key]))hint.textContent='В книге действует своё правило'
+  else if(section==='stress'&&dict.pronunciation[key])hint.textContent='Применяется произношение'
+  if(hint.textContent)edit.append(hint)
+  remove.textContent='×';remove.setAttribute('aria-label','Удалить '+key)
+  remove.onclick=()=>{if(confirm('Удалить «'+key+'» из словаря?'))changeWord(word,'',key)}
   row.append(edit,remove);list.append(row)
  }
+ if(!list.children.length)list.textContent=search?'Ничего не найдено':'Словарь пока пуст'
 }
-function changeWord(old,word){
+function changeWord(old,word,oldKey){
  if(!state||busy)return
+ const changes={scope:$('lexScope').value,section,source:$('lexSource').value.trim(),oldKey,old,word}
  task('Сохранение словаря…',async()=>{
   try{
    await save()
-   const next=await api('accent',{id:state.id,version:state.version,old,word})
+   const next=await api('accent',{id:state.id,version:state.version,...changes})
    editWord();$('lexSearch').value=''
-   draw(next);$('lexWord').focus()
+   draw(next)
    return 'Словарь сохранён'
   }catch(e){$('lexError').textContent=e.message;throw e}
  })
 }
-$('lexForm').onsubmit=e=>{e.preventDefault();changeWord(editingWord,$('lexWord').value.trim())}
+$('lexForm').onsubmit=e=>{
+ e.preventDefault()
+ const word=$('lexWord').value.trim()
+ if(word)changeWord(editingWord,word,editingKey)
+}
 $('lexCancel').onclick=()=>editWord()
 $('lexSearch').oninput=renderLex
 function draw(s){

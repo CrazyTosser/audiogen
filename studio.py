@@ -149,16 +149,29 @@ def load(folder):
 
 
 def accent_file(book):
-    return OUT / "accents" / (sha256(book.encode()).hexdigest() + ".json")
+    name = "global" if book is None else sha256(book.encode()).hexdigest()
+    return OUT / "accents" / (name + ".json")
 
 
-def accent_words(book):
+def lexicon(book):
     path = accent_file(book)
-    return json.loads(path.read_text(encoding="utf8")) if path.exists() else {}
+    if not path.exists():
+        return {"stress": {}, "pronunciation": {"солнце": "со́нце"} if book is None else {}}
+    raw = json.loads(path.read_text(encoding="utf8"))
+    # Older book dictionaries were flat word -> stressed word maps.
+    return raw if "stress" in raw else {"stress": raw, "pronunciation": {}}
+
+
+def dictionaries(book):
+    return {"global": lexicon(None), "book": lexicon(book)}
 
 
 def apply_accents(state):
-    words = accent_words(state["book"])
+    rules = dictionaries(state["book"])
+    words = {}
+    for scope in ("global", "book"):
+        words.update(rules[scope]["stress"])
+        words.update(rules[scope]["pronunciation"])
     changed = False
 
     def mark(match):
@@ -166,8 +179,11 @@ def apply_accents(state):
         entry = words.get(word.lower())
         if not entry:
             return word
-        pos = entry.index("\u0301")
-        return word[:pos] + "\u0301" + word[pos:]
+        if word.isupper():
+            return entry.upper()
+        if word.istitle():
+            return entry[:1].upper() + entry[1:].lower()
+        return entry.lower()
 
     for row in state["rows"]:
         text = row["text"]
@@ -183,24 +199,38 @@ def apply_accents(state):
 
 
 def edit_accent(state, data):
-    book = state["book"]
-    words = accent_words(book)
+    scope = data.get("scope", "book")
+    section = data.get("section", "stress")
+    if scope not in ("global", "book") or section not in ("stress", "pronunciation"):
+        raise ValueError("Неизвестный раздел словаря.")
+    book = state["book"] if scope == "book" else None
+    rules = lexicon(book)
+    words = rules[section]
     old = data.get("old", "")
     value = data.get("word", "").strip()
-    if old and words.get(plain(old).lower()) != old:
-        raise ValueError("Запись изменилась. Откройте главу заново.")
     if old:
-        del words[plain(old).lower()]
+        key = plain(data.get("oldKey", old)).lower()
+        if words.get(key) != old:
+            raise ValueError("Запись изменилась. Откройте главу заново.")
+        del words[key]
     if value:
-        if len(value) > 100 or not re.fullmatch(r"[а-яё]*[аеёиоуыэюя]\u0301[а-яё]*", value, re.I):
-            raise ValueError('Введите одно слово с ударением, например Кэ́мбридж.')
-        words[plain(value).lower()] = value
+        if section == "stress":
+            if len(value) > 100 or not re.fullmatch(r"[а-яё]*[аеёиоуыэюя]\u0301[а-яё]*", value, re.I):
+                raise ValueError("Введите одно слово с ударением, например Кэ́мбридж.")
+            key = plain(value).lower()
+        else:
+            key = data.get("source", "").strip().lower()
+            if not re.fullmatch(r"[а-яё]{1,100}", key):
+                raise ValueError("Введите исходное слово без ударения.")
+            if len(value) > 100 or not re.fullmatch(r"[а-яё]+(?:[- ][а-яё]+)*", plain(value), re.I) or re.search(r"(?<![аеёиоуыэюя])\u0301", value, re.I):
+                raise ValueError("Введите произношение русскими буквами, например со́нце.")
+        words[key] = value
     elif not old:
         raise ValueError("Введите слово.")
     path = accent_file(book)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(words, ensure_ascii=False, indent=2), encoding="utf8")
+    tmp.write_text(json.dumps(rules, ensure_ascii=False, indent=2), encoding="utf8")
     tmp.replace(path)
 
 
@@ -234,7 +264,8 @@ def view(folder, state):
     rows = [dict(row, audio=path.name if path.exists() else None)
             for i, row in enumerate(state["rows"]) for path in [recording(folder, i, row)]]
     public = {k: v for k, v in state.items() if k != "checkpoint"}
-    return dict(public, accents=list(accent_words(state["book"]).values()), saved="checkpoint" in state, rows=rows, id=folder.name, active=folder.name in busy, jobs=progress.get(folder.name, {}).copy(),
+    rules = dictionaries(state["book"])
+    return dict(public, lexicons=rules, accents=list(rules["book"]["stress"].values()), saved="checkpoint" in state, rows=rows, id=folder.name, active=folder.name in busy, jobs=progress.get(folder.name, {}).copy(),
                 error=errors.get(folder.name), compiled=(folder / "chapter.wav").exists())
 
 
@@ -312,7 +343,7 @@ def generate(folder, voice, i, row):
             notify_queue()
         temp.unlink(missing_ok=True)
         if WINDOWS:
-            render([plain(row["text"])], temp, voice, 1)
+            render([plain(row.get("spoken", row["text"]))], temp, voice, 1)
         else:
             pool.submit(neural.synthesize, row.get("spoken", row["text"]), temp, voice).result()
         with lock:
@@ -443,6 +474,8 @@ def api(action, data):
             raise ValueError("Глава занята или изменена. Обновите страницу.")
         rows = state["rows"]
         if action == "accent":
+            if batches and data.get("scope") == "global":
+                raise ValueError("Дождитесь окончания озвучки перед изменением общего словаря.")
             if any(batch["book"] == state["book"] for batch in batches.values()):
                 raise ValueError("Дождитесь окончания озвучки этой книги.")
             edit_accent(state, data)
