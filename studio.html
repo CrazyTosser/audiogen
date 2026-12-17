@@ -71,6 +71,11 @@ body.lexOpen footer{left:315px}
 #stressChoices{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}
 #stressChoices button{padding:5px 9px;font-size:17px}
 #stressChoices button[aria-pressed=true]{background:#17604d;color:white}
+#listen{color:#fff;background:#17604d}
+article.playing{border-color:#168169;box-shadow:0 0 0 3px #98dbbf}
+article.playing .num:before{content:'▶ ';color:#168169}
+footer:has(#stopListen:not([hidden]))>button:not(#listen,#stopListen){display:none}
+footer{gap:8px}main{padding-bottom:185px}
 </style>
 <div id="wordMenu" hidden role="group" aria-labelledby="selectedWord">
 <strong id="selectedWord"></strong>
@@ -106,7 +111,7 @@ body.lexOpen footer{left:315px}
 <p><label><input id="continuous" style="width:auto" type="checkbox"> Связное чтение для главы и книги</label>
 <small> · До 4 соседних фрагментов одним дублем. Проверьте разделение на слух.</small></p>
 <div id="list"></div></main>
-<footer><span id="msg" role="status"></span><button class="cancel" id="stopChapter" hidden>Отменить главу</button><button id="together" hidden>Озвучить вместе</button><button id="merge" hidden>Объединить</button><button id="restore" hidden>Восстановить</button><button id="save">Сохранить главу</button><button class="primary" id="build">Собрать главу</button></footer>
+<footer><span id="msg" role="status"></span><button id="listen" hidden>▶ Прослушать подряд</button><button id="stopListen" hidden>■ Стоп</button><button class="cancel" id="stopChapter" hidden>Отменить главу</button><button id="together" hidden>Озвучить вместе</button><button id="merge" hidden>Объединить</button><button id="restore" hidden>Восстановить</button><button id="save">Сохранить главу</button><button class="primary" id="build">Собрать главу</button></footer>
 <dialog id="batchDialog" aria-labelledby="batchTitle">
 <h2 id="batchTitle">Озвучить главы</h2>
 <strong id="batchInfo"></strong>
@@ -125,7 +130,7 @@ body.lexOpen footer{left:315px}
 <button value="reset">Сбросить до нормализованного текста</button>
 <button value="cancel">Отмена</button>
 </form></dialog>
-<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для объединения или совместной озвучки"><span class="num"></span><small class="push"></small><button class="accent" title="Поставьте курсор после ударной гласной. Повторное нажатие снимает знак.">а́ Ударение</button></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label>Голос фрагмента<select class="speaker"></select></label><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="cancel" hidden>Отменить</button><button class="gen"></button></div></article></template>
+<template id="card"><article><div class="line"><input class="pick" type="checkbox" title="Выберите соседние фрагменты для прослушивания, объединения или совместной озвучки"><span class="num"></span><small class="push"></small><button class="accent" title="Поставьте курсор после ударной гласной. Повторное нажатие снимает знак.">а́ Ударение</button></div><textarea maxlength="240" rows="2"></textarea><div class="line"><label>Голос фрагмента<select class="speaker"></select></label><label class="push">Пауза после, мс &nbsp;<input type="number" min="0" max="10000" step="1"></label><audio controls preload="none"></audio><button class="cancel" hidden>Отменить</button><button class="gen"></button></div></article></template>
 <script>
 const $=id=>document.getElementById(id), book=$('book'), chapter=$('chapter'), voice=$('voice')
 let state, dirty=false, busy=false, selection
@@ -306,6 +311,7 @@ $('lexForm').onsubmit=e=>{
 $('lexCancel').onclick=()=>editWord()
 $('lexSearch').oninput=renderLex
 function draw(s){
+ stopListening()
  closeWordMenu()
  if(state?.book!==s.book){editWord();$("lexSearch").value=""}
  state=s;dirty=false;renderLex()
@@ -322,8 +328,9 @@ function draw(s){
   for(const opt of voice.options)if(opt.value!==s.voice||opt.value===r.speaker)speaker.add(new Option(opt.value,opt.value))
   speaker.value=r.speaker||''
   speaker.onchange=()=>t.oninput()
-  q('.pick').setAttribute('aria-label','Выбрать фрагмент '+(i+1)+' для объединения или совместной озвучки')
-  q('.pick').onchange=updateMerge
+  q('.pick').setAttribute('aria-label','Выбрать фрагмент '+(i+1)+' для прослушивания, объединения или совместной озвучки')
+  q('.pick').onchange=()=>{stopListening();updateMerge()}
+  a.onplay=()=>stopListening()
   q('.num').textContent='№ '+String(i+1).padStart(3,'0')
   t.title='Выделите слово и нажмите правую кнопку мыши, чтобы добавить его в словарь'
   t.value=r.text;t.setAttribute('aria-label','Текст фрагмента '+(i+1));g.value=r.gap;g.disabled=i===s.rows.length-1
@@ -342,6 +349,7 @@ function draw(s){
   }
   refresh()
   t.oninput=g.oninput=()=>{
+   stopListening()
    autoAccent(t)
    dirty=true;$('download').hidden=true;status('Есть несохранённые правки');refresh()}
   q('.accent').onclick=()=>{
@@ -380,7 +388,7 @@ function applyLocks(jobs){
  Array.from($('list').children).forEach((el,i)=>{
   const taken=['queued','running'].includes(jobs[i])
   if(taken)locked++
-  el.querySelector('.pick').disabled=state.active
+  el.querySelector('.pick').disabled=taken
   el.querySelector('textarea').disabled=taken
   el.querySelector('.speaker').disabled=taken
   el.querySelector('.accent').disabled=taken
@@ -395,11 +403,112 @@ function applyLocks(jobs){
 function chosen(){
  return Array.from(document.querySelectorAll('.pick')).flatMap((box,i)=>box.checked?[i]:[])
 }
+let playback=null
+function stopListening(message='',error=false){
+ const p=playback
+ if(!p)return
+ playback=null
+ p.abort.abort()
+ cancelAnimationFrame(p.frame)
+ p.current?.classList.remove('playing')
+ p.ctx.close()
+ $('stopListen').hidden=true
+ updateMerge()
+ status(message||(dirty?'Есть несохранённые правки':'Прослушивание остановлено'),error)
+}
+function previewTracks(){
+ return chosen().map(i=>{
+  const card=$('list').children[i],audio=card.querySelector('audio')
+  const gap=card.querySelector('input[type=number]').valueAsNumber
+  if(audio.hidden||!audio.src||card.querySelector('.pick').disabled)
+   throw Error('Нет готовой записи № '+(i+1)+'. Озвучьте её или снимите отметку.')
+  if(!Number.isInteger(gap)||gap<0||gap>10000)throw Error('Проверьте паузу у № '+(i+1))
+  return {card,src:audio.src,gap,number:i+1}
+ })
+}
+async function loadTrack(p,index){
+ const track=p.tracks[index],ctx=p.ctx
+ const response=await fetch(track.src,{signal:p.abort.signal})
+ if(!response.ok)throw Error('Не удалось загрузить запись № '+track.number)
+ return ctx.decodeAudioData(await response.arrayBuffer())
+}
+function scheduleTrack(p,index,buffer){
+ if(p!==playback)return
+ const track=p.tracks[index],ctx=p.ctx
+ const source=ctx.createBufferSource()
+ source.buffer=buffer
+ source.connect(ctx.destination)
+ const prev=p.tracks[index-1]
+ track.start=prev?prev.end+prev.gap/1000:ctx.currentTime+.06
+ if(track.start<ctx.currentTime)throw Error('Запись не успела загрузиться. Повторите прослушивание.')
+ track.end=track.start+buffer.duration
+ source.onended=()=>{
+  if(p!==playback)return
+  if(index===p.tracks.length-1)stopListening('Прослушивание завершено')
+  else if(index+3<p.tracks.length)p.load(index+3)
+ }
+ source.start(track.start)
+}
+function showPlayback(p){
+ if(p!==playback)return
+ const time=p.ctx.currentTime
+ while(p.tracks[p.index+1]?.start<=time)p.index++
+ const track=p.tracks[p.index]
+ if(track.start!==undefined){
+  if(p.current!==track.card){
+   p.current?.classList.remove('playing')
+   p.current=track.card
+   p.current.classList.add('playing')
+   const rect=p.current.getBoundingClientRect()
+   if(rect.top<0||rect.bottom>document.querySelector('footer').getBoundingClientRect().top)
+    p.current.scrollIntoView({block:'center',behavior:'smooth'})
+  }
+  const phase=p.ctx.state==='suspended'?'Приостановлено':time>=track.end?'Пауза '+track.gap+' мс':'Звучит'
+  const label=phase+' · № '+track.number+' · '+(p.index+1)+' из '+p.tracks.length
+  if(label!==p.label||$('msg').textContent!==label){p.label=label;status(label)}
+ }
+ p.frame=requestAnimationFrame(()=>showPlayback(p))
+}
+$('listen').onclick=async()=>{
+ if(busy)return
+ try{
+  if(playback){
+   const ctx=playback.ctx
+   if(ctx.state==='running')await ctx.suspend()
+   else await ctx.resume()
+   if(playback?.ctx===ctx)$('listen').textContent=ctx.state==='running'?'Ⅱ Пауза':'▶ Продолжить'
+   return
+  }
+  const tracks=previewTracks()
+  if(tracks.length<2)return
+  document.querySelectorAll('audio').forEach(player=>player.pause())
+  const p=playback={ctx:new AudioContext(),tracks,abort:new AbortController(),index:0}
+  $('listen').textContent='Ⅱ Пауза';$('stopListen').hidden=false
+  status('Загрузка записей…')
+  await p.ctx.resume()
+  if(p!==playback)return
+  let chain=Promise.resolve()
+  p.load=i=>{
+   chain=chain.then(async()=>{if(p===playback)scheduleTrack(p,i,await loadTrack(p,i))}).catch(e=>{
+    if(p===playback)stopListening(e.message,true)
+   })
+  }
+  const initial=await Promise.all(tracks.slice(0,3).map((_,i)=>loadTrack(p,i))).catch(e=>{
+   if(p===playback)stopListening(e.message,true)
+  })
+  if(p!==playback)return
+  initial.forEach((buffer,i)=>scheduleTrack(p,i,buffer))
+  showPlayback(p)
+ }catch(e){if(playback)stopListening(e.message,true);else status(e.message,true)}
+}
+$('stopListen').onclick=()=>stopListening()
 function updateMerge(){
  const ids=chosen(), button=$('merge')
- $('together').hidden=ids.length<2
+ $('listen').hidden=ids.length<2
+ $('listen').textContent='▶ Прослушать подряд ('+ids.length+')'
+ $('together').hidden=ids.length<2||state.active
  $('together').disabled=ids.length>4||ids.at(-1)-ids[0]+1!==ids.length
- button.hidden=!ids.length
+ button.hidden=!ids.length||state.active
  button.disabled=ids.length<2||ids.at(-1)-ids[0]+1!==ids.length
  button.textContent=button.disabled?'Выберите соседние фрагменты':'Объединить ('+ids.length+')'
 }
