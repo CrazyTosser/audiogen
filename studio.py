@@ -328,6 +328,16 @@ def live(key, i, token):
     return batches[key]["tokens"].get(i) == token and progress[key][i] in ("queued", "running")
 
 
+worker_stats = {}
+started = time.time()
+
+
+def gpu_synthesis(pool, text, target, voice):
+    result = pool.submit(neural.synthesize, text, target, voice).result()
+    with lock:
+        worker_stats[result["gpu"]] = dict(result, completed=time.time())
+
+
 def generate(folder, voice, i, row):
     key, token = folder.name, row["_token"]
     path = recording(folder, i, row)
@@ -345,7 +355,7 @@ def generate(folder, voice, i, row):
         if WINDOWS:
             render([plain(row.get("spoken", row["text"]))], temp, voice, 1)
         else:
-            pool.submit(neural.synthesize, row.get("spoken", row["text"]), temp, voice).result()
+            gpu_synthesis(pool, row.get("spoken", row["text"]), temp, voice)
         with lock:
             if live(key, i, token):
                 temp.replace(path)
@@ -444,7 +454,7 @@ def continuous_take(folder, state, indices):
             if WINDOWS:
                 render([plain(text)], take, voice, 1)
             else:
-                pool.submit(neural.synthesize, text, take, voice).result()
+                gpu_synthesis(pool, text, take, voice)
             files = [recording(folder, i, rows[i]) for i in indices]
             staged = [Path(tmp) / path.name for path in files]
             try:
@@ -560,6 +570,10 @@ def enqueue_book(data):
 def api(action, data):
     if action == "enqueue-book":
         return enqueue_book(data)
+    if action == "runtime":
+        with lock:
+            return dict(engine="Windows Speech" if WINDOWS else "Qwen3-TTS", started=started,
+                        workers=list(worker_stats.values()), chapters=len(busy))
     if action == "library":
         return dict(books=list(books()), voices=VOICES)
     if action == "chapters":

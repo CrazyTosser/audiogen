@@ -598,3 +598,13 @@ print(json.dumps(studio.api('restore',state)))"""
                 finally:
                     release.set()
             self.assertFalse(studio.open_chapter(args)["active"])
+
+    def test_worker_metrics(self):
+        from unittest.mock import Mock
+        pool = Mock()
+        pool.submit.return_value.result.return_value = dict(gpu=1, pid=47, audio=10, elapsed=20, peak=3800, rtf=2)
+        with patch.object(studio, "worker_stats", {}):
+            studio.gpu_synthesis(pool, "Тест", Path("test.wav"), "Ryan")
+            stats = studio.api("runtime", {})["workers"]
+            self.assertEqual(len(stats), 1)
+            self.assertEqual((stats[0]["gpu"], stats[0]["rtf"]), (1, 2))
