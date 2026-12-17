@@ -6,6 +6,7 @@ WORKDIR /app
 COPY requirements-text.txt ./
 RUN pip install --no-cache-dir -r requirements-text.txt
 COPY audiogen.py neural.py preparation.py prosody.py studio.py studio.html ./
+COPY studio_app/ ./studio_app/
 ENTRYPOINT ["python","-u","neural.py"]
 
 

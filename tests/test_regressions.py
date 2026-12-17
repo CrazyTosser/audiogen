@@ -4,11 +4,13 @@ import tempfile
 import threading
 import unittest
 import wave
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
-import studio
 import neural
+from studio_app import api, projects, runtime, settings, synthesis
+from studio_app.server import Handler, StudioServer
 
 
 def write_wav(path, data=b"ab"):
@@ -22,23 +24,23 @@ class Regression(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        replacement = patch.object(studio, "OUT", self.root)
+        replacement = patch.object(settings, "OUT", self.root)
         replacement.start()
         self.addCleanup(replacement.stop)
 
     def chapter(self, n):
-        return studio.chapter_state(Path("test.fb2"), studio.VOICES[0], n, {}, studio.sha256(b"book"),
+        return projects.chapter_state(Path("test.fb2"), settings.VOICES[0], n, {}, sha256(b"book"),
                                     lambda: [dict(text=t, gap=0) for t in ("замок", "дом", "сад")])
 
     def test_other_tab_refreshes_cached_audio(self):
         def generate(folder, voice, i, row):
-            write_wav(studio.recording(folder, i, row))
-        with patch.object(studio, "generate", side_effect=generate) as gen:
+            write_wav(projects.recording(folder, i, row))
+        with patch.object(synthesis, "generate", side_effect=generate) as gen:
             first = self.chapter(1)
-            second = studio.api("generate", self.chapter(2))
-            studio.api("accent", dict(first, word="замо́к"))
+            second = api.dispatch("generate", self.chapter(2))
+            api.dispatch("accent", dict(first, word="замо́к"))
             gen.reset_mock()
-            updated = studio.api("generate", second)
+            updated = api.dispatch("generate", second)
             self.assertEqual(gen.call_count, 1)
             self.assertEqual(gen.call_args.args[-1]["spoken"], "замо́к")
             self.assertNotEqual(second["rows"][0]["audio"], updated["rows"][0]["audio"])
@@ -49,19 +51,19 @@ class Regression(unittest.TestCase):
         def generate(folder, voice, i, row):
             if i in failing:
                 raise RuntimeError(str(i))
-            write_wav(studio.recording(folder, i, row))
+            write_wav(projects.recording(folder, i, row))
         failing = {0, 1}
-        with patch.object(studio.background, "submit", side_effect=lambda *args: jobs.append(args)), patch.object(studio, "generate", side_effect=generate):
+        with patch.object(runtime.background, "submit", side_effect=lambda *args: jobs.append(args)), patch.object(synthesis, "generate", side_effect=generate):
             data = self.chapter(1)
             for i in range(3):
-                data = studio.api("enqueue", dict(data, index=i))
+                data = api.dispatch("enqueue", dict(data, index=i))
             for fn, *args in jobs[:2]:
                 with self.assertRaises(RuntimeError):
                     fn(*args)
             failing.clear()
-            data = studio.api("generate", dict(data, index=0))
+            data = api.dispatch("generate", dict(data, index=0))
             self.assertEqual(data["error"], "1")
-            data = studio.api("generate", dict(data, index=1))
+            data = api.dispatch("generate", dict(data, index=1))
             self.assertIsNone(data["error"])
             fn, *args = jobs[2]
             fn(*args)
@@ -84,7 +86,7 @@ class Regression(unittest.TestCase):
             neural.join([src], dest)
 
     def test_http_limits(self):
-        with studio.StudioServer(("127.0.0.1", 0), studio.Handler, limit=2) as server, patch.object(studio.Handler, "timeout", 0.3):
+        with StudioServer(("127.0.0.1", 0), Handler, limit=2) as server, patch.object(Handler, "timeout", 0.3):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -104,11 +106,11 @@ class Regression(unittest.TestCase):
 
     def test_server_releases_slot(self):
         entered, release = threading.Event(), threading.Event()
-        class Blocking(studio.Handler):
+        class Blocking(Handler):
             def handle(self):
                 entered.set()
                 release.wait(3)
-        with studio.StudioServer(("127.0.0.1", 0), Blocking, limit=1) as server:
+        with StudioServer(("127.0.0.1", 0), Blocking, limit=1) as server:
             with socket.create_connection(server.server_address, timeout=2) as first:
                 server.handle_request()
                 self.assertTrue(entered.wait(2))
