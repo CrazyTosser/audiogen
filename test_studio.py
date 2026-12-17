@@ -7,6 +7,23 @@ import studio
 
 
 class Editor(unittest.TestCase):
+    def test_identical_books_and_legacy_project(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "OUT", Path(root)):
+            digest = studio.sha256(b"same")
+            args = (studio.VOICES[0], 1, {})
+            legacy = studio.sha256(b"same" + repr(args).encode()).hexdigest()[:24]
+            folder = Path(root) / legacy
+            folder.mkdir()
+            studio.save(folder, dict(book="a.fb2", chapter=1, voice=args[0], version=3,
+                                     rows=[dict(text="Edited", gap=0)]))
+            def project(name):
+                return studio.chapter_state(Path(name), *args, digest, lambda: [dict(text="New", gap=0)])
+            self.assertEqual(project("a.fb2")["id"], legacy)
+            second = project("b.fb2")
+            self.assertEqual(second["book"], "b.fb2")
+            self.assertNotEqual(second["id"], legacy)
+            self.assertNotEqual(second["id"], project("c.fb2")["id"])
+
     def test_edit(self):
         def fake(folder, voice, i, row):
             with wave.open(str(studio.recording(folder, i, row)), 'wb') as out:
@@ -329,6 +346,7 @@ print(json.dumps(studio.api('restore',state)))"""
             folder = Path(root) / data["id"]
             original = studio.recording(folder, 0, data["rows"][0])
             original.write_bytes(b"original")
+            (folder / "chapter.wav").write_bytes(b"compiled")
             with ThreadPoolExecutor(2) as pool, patch.object(studio, "background", pool):
                 active = studio.api("enqueue", dict(data, index=0))
                 try:
@@ -337,6 +355,7 @@ print(json.dumps(studio.api('restore',state)))"""
                 finally:
                     release.set()
             self.assertEqual(original.read_bytes(), b"original")
+            self.assertEqual((folder / "chapter.wav").read_bytes(), b"compiled")
             self.assertFalse(list(folder.glob(".job-*")))
 
     def test_zip_import(self):

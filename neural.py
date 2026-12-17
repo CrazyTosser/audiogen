@@ -220,12 +220,13 @@ def run(book, speaker, output, pauses=None):
     rules = dictionary(book.with_suffix(".json"))
     revision = (WEIGHTS / "revision.txt").read_text().strip()
     version = b"".join(Path(__file__).with_name(f).read_bytes()
-                       for f in ("audiogen.py", "preparation.py", "prosody.py"))
+                       for f in ("audiogen.py", "preparation.py", "prosody.py", "neural.py"))
     key = sha256(book.read_bytes() + version + repr((revision, speaker, STYLE, SAMPLING, rules)).encode()).hexdigest()[:12]
     dest = output / f"{book.stem}_{speaker}_{key}"
     cache = dest / "parts"
     cache.mkdir(parents=True, exist_ok=True)
     print(dest)
+    has_text = False
     plan = {}
     tasks = []
     for n, lines in enumerate(chapters(book), 1):
@@ -234,6 +235,7 @@ def run(book, speaker, output, pauses=None):
         log.debug("normalize.done chapter=%d rows=%d", n, len(items))
         if not items:
             continue
+        has_text = True
         marker = cache / f"{n}.json"
         manifest = json.dumps(items, ensure_ascii=False)
         if target.exists() and marker.exists() and marker.read_text(encoding="utf8") == manifest:
@@ -245,7 +247,7 @@ def run(book, speaker, output, pauses=None):
             parts.append(path)
             if not path.exists():
                 tasks.append((text, path, speaker))
-    if not n_chapters_present(plan, dest):
+    if not has_text:
         raise ValueError("Нет текста FB2")
     with ExitStack() as stack:
         db = sqlite3.connect(dest / "queue.sqlite")
@@ -264,10 +266,6 @@ def run(book, speaker, output, pauses=None):
         marker.unlink(missing_ok=True)
         join(parts, target, gaps)
         marker.write_text(manifest, encoding="utf8")
-
-
-def n_chapters_present(plan, dest):
-    return plan or (dest / "0001.wav").exists()
 
 
 def continuous_text(texts):
