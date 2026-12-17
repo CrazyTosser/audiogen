@@ -1,0 +1,31 @@
+#batchDialog {
+  width: min(590px, 94vw);
+}
+#chapterChoices {
+  max-height: 42vh;
+  overflow: auto;
+  border-block: 1px solid #d5dad3;
+  margin: 12px 0;
+}
+#chapterChoices label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 6px;
+  font-size: 15px;
+  color: #214c40;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+#chapterChoices label:has(:checked) {
+  background: #effaf4;
+}
+#chapterChoices input {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: #17604d;
+}
+#batchInfo {
+  overflow-wrap: anywhere;
+}

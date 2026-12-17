@@ -1,0 +1,133 @@
+// Simulate queue messages without launching either speech engine.
+window.WebSocket = class {
+  constructor() {
+    window.queueSocket = this
+  }
+}
+function finish(message) {
+  document.title = message
+  fetch('/test-done')
+}
+window.onerror = (message) => finish('Error: ' + message)
+window.onunhandledrejection = (e) => finish('Error: ' + e.reason)
+const get = (id) => document.getElementById(id)
+function check(ok, message) {
+  if (!ok) throw Error(message)
+}
+function idle() {
+  return new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (get('main')?.getAttribute('aria-busy') === 'false') {
+        observer.disconnect()
+        resolve()
+      }
+    })
+    observer.observe(document, { subtree: true, attributes: true, attributeFilter: ['aria-busy'] })
+  })
+}
+async function run() {
+  await idle()
+  const { model } = await import('/static/core.js')
+  const tick = Vue.nextTick
+  const rows = () => document.querySelectorAll('article')
+  check(rows().length === 2, 'Demo chapter')
+  const footer = document.querySelector('footer')
+  check(getComputedStyle(footer).position === 'fixed', 'Editor controls stylesheet')
+  check(getComputedStyle(get('batchReport')).display === 'none', 'Hidden report')
+  check(getComputedStyle(rows()[0]).borderRadius === '14px', 'Fragment stylesheet')
+  get('lexToggle').click()
+  await tick()
+  check(!get('lex').hidden, 'Dictionary visibility')
+  const sidebar = get('lex').getBoundingClientRect()
+  const offset = matchMedia('(min-width: 981px)').matches ? sidebar.width : 0
+  check(sidebar.width > 0 && footer.getBoundingClientRect().left === offset, 'Sidebar layout')
+  const t = document.querySelector('textarea')
+  t.value = 'замок'
+  t.dispatchEvent(new Event('input'))
+  await tick()
+  t.select()
+  t.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+  await tick()
+  check(!get('wordMenu').hidden, 'Word menu')
+  get('wordMenu').querySelector('button').click()
+  await tick()
+  check(get('stressChoices').children.length === 2, 'Stress options')
+  get('stressChoices').children[0].click()
+  await tick()
+  check(get('lexWord').value === 'за́мок', 'Stress selection')
+  get('lexClose').click()
+  get('batch').click()
+  await tick()
+  await tick()
+  check(get('batchDialog').open, 'Batch dialog')
+  check(footer.getBoundingClientRect().left === 0, 'Sidebar closed')
+  get('noChapters').click()
+  await tick()
+  check(get('selectedChapters').disabled, 'Batch selection')
+  get('closeBatch').click()
+  model.state.active = true
+  const batch = {
+    ...model.state,
+    jobs: { 1: 'running' },
+    speakers: { 1: 'Test' },
+    texts: { 1: 'sample' },
+  }
+  get('queue').open = true
+  get('queue').dispatchEvent(new Event('toggle'))
+  queueSocket.onmessage({ data: JSON.stringify({ [batch.id]: batch }) })
+  await tick()
+  check(
+    rows()[1].querySelector('textarea').disabled && get('jobs').querySelector('.jobrow'),
+    'Queue lock',
+  )
+  check(!t.disabled && t.value === 'замок', 'Draft preserved')
+  model.state.active = false
+  model.state.jobs = {}
+  model.batches = {}
+  await tick()
+  get('save').click()
+  await idle()
+  check(!get('restore').hidden && t.value === 'замок', 'Checkpoint')
+  document.querySelectorAll('.pick').forEach((box) => box.click())
+  await tick()
+  check(!get('merge').disabled && !get('listen').hidden, 'Selection')
+  get('merge').click()
+  await idle()
+  check(rows().length === 1, 'Merge')
+  window.confirm = () => true
+  get('restore').click()
+  await idle()
+  check(rows().length === 2, 'Restore')
+  const voice = get('voice'),
+    old = voice.value
+  const shown = new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      observer.disconnect()
+      resolve()
+    })
+    observer.observe(get('switchVoice'), { attributes: true, attributeFilter: ['open'] })
+  })
+  voice.selectedIndex = 1
+  voice.dispatchEvent(new Event('change'))
+  await shown
+  get('switchVoice').querySelector('[value=cancel]').click()
+  await idle()
+  check(voice.value === old, 'Voice selection after cancellation')
+  const transfer = new DataTransfer()
+  const xml = '<FictionBook><body><section><p>Один</p></section><section><p>Два</p></section></body></FictionBook>'
+  transfer.items.add(new File([xml], 'browser.fb2'))
+  get('file').files = transfer.files
+  get('file').dispatchEvent(new Event('change'))
+  await idle()
+  check(get('book').value === 'browser.fb2' && get('chapter').options.length === 2, 'Import')
+  get('chapter').selectedIndex = 1
+  get('chapter').dispatchEvent(new Event('change'))
+  await idle()
+  check(model.state.chapter === 2 && get('heading').textContent.includes('Два'), 'Chapter selection')
+  get('book').value = 'demo.fb2'
+  get('book').dispatchEvent(new Event('change'))
+  await idle()
+  check(model.state.book === 'demo.fb2' && rows().length === 2, 'Book selection')
+  finish('Studio UI passed')
+}
+run()

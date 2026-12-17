@@ -1,0 +1,134 @@
+[v-cloak] {
+  display: none;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f6f5f0;
+  color: #242d2a;
+  font: 15px system-ui;
+}
+.line {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+label,
+small,
+.muted {
+  color: #5d6b66;
+  font-size: 13px;
+}
+select,
+button,
+input,
+a {
+  border: 1px solid #cdd6cf;
+  background: white;
+  color: #214c40;
+  padding: 9px 13px;
+  border-radius: 8px;
+  font: inherit;
+}
+button,
+a {
+  cursor: pointer;
+  font-weight: 600;
+  text-decoration: none;
+}
+button:hover,
+a:hover {
+  background: #e2f1e4;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+select {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  font-size: 15px;
+}
+label {
+  min-width: 0;
+}
+.push {
+  margin-right: auto;
+}
+.primary {
+  background: #17604d;
+  color: white;
+  border: 0;
+  padding: 12px 18px;
+}
+.primary:hover {
+  background: #124536;
+}
+[hidden] {
+  display: none;
+}
+[data-job='running'] small {
+  color: #10604e;
+  font-weight: 650;
+}
+[data-job='queued'] small {
+  color: #8e5c15;
+}
+[data-job='failed'] small {
+  color: #b12f24;
+}
+[data-job='running'] small:before {
+  content: '';
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #add9c8;
+  border-top-color: #10604e;
+  border-radius: 50%;
+  vertical-align: -3px;
+  margin-right: 8px;
+  animation: job-spin 0.8s linear infinite;
+}
+@keyframes job-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-job='running'] small:before {
+    animation: none;
+  }
+}
+dialog {
+  border: 0;
+  border-radius: 18px;
+  padding: 24px;
+  width: min(460px, 90vw);
+  color: #153e36;
+  box-shadow: 0 20px 70px #112c2540;
+}
+dialog::backdrop {
+  background: #10292277;
+}
+dialog h2 {
+  margin: 0 0 10px;
+}
+dialog p {
+  line-height: 1.55;
+}
+.cancel {
+  width: auto;
+  color: #a13931;
+  font-size: 13px;
+  border: 1px solid #edcec8;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-right: 10px;
+}
+.cancel:hover {
+  background: #ffefeb;
+}

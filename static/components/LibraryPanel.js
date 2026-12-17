@@ -1,0 +1,182 @@
+import { model, api, task, titles, book, chapter, voice } from '../core.js'
+import { draw, save, openChapter } from '../editor.js'
+import { nextTick, ref, reactive } from '../vue.js'
+import { loadBook } from '../library.js'
+import BatchDialog from './BatchDialog.js'
+import VoiceDialog from './VoiceDialog.js'
+
+export default {
+  name: 'LibraryPanel',
+  template: /* html */ `
+    <nav class="line library-nav">
+      <label>
+        Книга
+        <select id="book" v-model="model.book" @change="navigate('book')">
+          <option v-for="(name,i) in model.books" :key="name" :value="name">{{name}}</option>
+        </select>
+      </label>
+      <label>
+        Глава
+        <select id="chapter" v-model="model.chapter" @change="navigate('chapter')">
+          <option v-for="(name,i) in titles" :key="i+1" :value="i+1">{{name}}</option>
+        </select>
+      </label>
+      <label>
+        Голос
+        <select id="voice" v-model="model.voice" @change="changeVoice($event.target.value)">
+          <option v-for="(name,i) in model.voices" :key="name" :value="name">{{name}}</option>
+        </select>
+      </label>
+      <button id="batch" @click="batch.show()" :disabled="!model.state">Озвучить главы…</button>
+      <button id="add" @click="picker.click()" class="primary">＋ Добавить FB2 / ZIP</button>
+      <input
+        id="file"
+        ref="picker"
+        @change="importFile"
+        type="file"
+        accept=".fb2,.fb2.zip,.zip"
+        hidden
+      />
+    </nav>
+    <div id="batchReport" :hidden="!report" role="status" class="line">
+      <span class="push" id="batchText">{{report}}</span>
+      <button aria-label="Закрыть отчёт" id="dismissReport" @click="report=''">×</button>
+    </div>
+    <section id="import" :hidden="!upload.phase" aria-live="polite">
+      <div class="line">
+        <strong id="phase" class="push">{{upload.phase}}</strong>
+        <span id="counts">{{upload.counts}}</span>
+      </div>
+      <progress
+        id="bar"
+        :max="upload.total"
+        :value="upload.done"
+        aria-label="Обработка книги"
+      ></progress>
+    </section>
+    <batch-dialog ref="batch" @report="report=$event"></batch-dialog>
+    <voice-dialog ref="switcher"></voice-dialog>
+  `,
+  components: { BatchDialog, VoiceDialog },
+  setup() {
+    const batch = ref(null),
+      switcher = ref(null),
+      picker = ref(null),
+      report = ref('')
+    const upload = reactive({ phase: '', counts: '', done: null, total: 1 })
+    function importFile(event) {
+      const file = event.target.files[0]
+      event.target.value = ''
+      if (!file) return
+      task('Добавление книги…', async () => {
+        if (!/\.fb2(?:\.zip)?$/i.test(file.name) || !file.size || file.size > 64 * 1024 * 1024)
+          throw Error('Выберите непустой .fb2 или .fb2.zip до 64 МБ')
+        await save()
+        scrollTo(0, 0)
+        Object.assign(upload, { phase: 'Загрузка · ' + file.name, counts: '', done: null, total: 1 })
+        try {
+          const res = await fetch('/upload', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-Book-Name': encodeURIComponent(file.name),
+            },
+            body: file,
+          })
+          if (!res.ok) throw Error('Не удалось загрузить книгу (HTTP ' + res.status + ')')
+          const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+          let buffer = '',
+            result
+          while (true) {
+            const chunk = await reader.read()
+            if (chunk.done) break
+            buffer += chunk.value
+            const lines = buffer.split('\n')
+            buffer = lines.pop()
+            for (const line of lines) {
+              const event = JSON.parse(line)
+              if (event.error) throw Error(event.error)
+              if (event.result) {
+                result = event.result
+                continue
+              }
+              upload.phase = event.stage + ' · ' + file.name
+              if (event.total) {
+                upload.total = event.total
+                upload.done = event.done
+                upload.counts =
+                  'Глава ' +
+                  event.chapter +
+                  ' из ' +
+                  event.chapters +
+                  ' · ' +
+                  event.done +
+                  ' / ' +
+                  event.total +
+                  ' · ' +
+                  Math.floor((100 * event.done) / event.total) +
+                  '%'
+              }
+            }
+          }
+          if (!result) throw Error('Обработка прервана. Проверьте список книг.')
+          const next = await api('open', { book: result.name, chapter: 1, voice: voice.value })
+          model.books.push(result.name)
+          book.value = result.name
+          model.titles = result.titles
+          chapter.value = 1
+          draw(next)
+        } finally {
+          upload.phase = ''
+        }
+      })
+    }
+    function navigate(field) {
+      const oldTitles = model.titles
+      const oldBook = model.state?.book,
+        oldChapter = model.state?.chapter || 1
+
+      task('Подготовка главы…', async () => {
+        try {
+          await save()
+          if (field === 'book') await loadBook()
+          await openChapter()
+          scrollTo(0, 0)
+        } catch (error) {
+          model.titles = oldTitles
+          book.value = oldBook
+          chapter.value = oldChapter
+          throw error
+        }
+      })
+    }
+    function changeVoice(next) {
+      if (!model.state) {
+        voice.value = next
+        return
+      }
+      task('Смена голоса…', async () => {
+        await nextTick()
+        voice.value = model.state.voice
+        const target = await api('open', { book: book.value, chapter: +chapter.value, voice: next })
+        const mode = await switcher.value.choose(next, target)
+        if (!['keep', 'reset', 'existing'].includes(mode)) return 'Смена голоса отменена'
+        if (mode !== 'reset') await save()
+        const result =
+          mode === 'existing'
+            ? await api('open', { book: book.value, chapter: +chapter.value, voice: next })
+            : await api('switch', {
+                id: target.id,
+                version: target.version,
+                sourceVoice: model.state.voice,
+                sourceVersion: model.state.version,
+                mode,
+              })
+        voice.value = next
+        draw(result)
+        return 'Выбран голос ' + next
+      })
+    }
+    return { model, titles, batch, switcher, picker, report, upload, importFile, navigate, changeVoice }
+  },
+}

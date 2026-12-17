@@ -12,6 +12,59 @@ from studio_app.server import Handler
 
 
 class Editor(unittest.TestCase):
+    def test_ui_assets(self):
+        import threading
+        from http.client import HTTPConnection
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                def get(path, status=200):
+                    client = HTTPConnection(*server.server_address, timeout=5)
+                    try:
+                        client.request("GET", path)
+                        with client.getresponse() as response:
+                            self.assertEqual(response.status, status, path)
+                            return response.headers.get_content_type(), response.read().decode()
+                    finally:
+                        client.close()
+
+                mime, page = get("/")
+                self.assertEqual(mime, "text/html")
+                self.assertIn('type="module" src="/static/main.js"', page)
+                self.assertIn('href="/static/studio.css"', page)
+                self.assertEqual(get("/static/studio.css")[0], "text/css")
+                for module in ("main", "core", "library", "editor", "playback", "queue", "vue"):
+                    mime, source = get(f"/static/{module}.js")
+                    self.assertEqual(mime, "text/javascript")
+                    self.assertTrue(source.strip())
+                self.assertNotIn("<template", page)
+                for component in ("App", "LibraryPanel", "BatchDialog", "VoiceDialog", "QueuePanel",
+                                  "LexiconPanel", "ChapterEditor", "FragmentRow", "EditorControls"):
+                    mime, source = get(f"/static/components/{component}.js")
+                    self.assertEqual(mime, "text/javascript")
+                    self.assertIn("template:", source)
+                    self.assertNotIn("template: '#", source)
+                    stylesheet = f"/static/components/{component}.css"
+                    self.assertIn(f'href="{stylesheet}"', page)
+                    mime, styles = get(stylesheet)
+                    self.assertEqual(mime, "text/css")
+                    self.assertTrue(styles.strip())
+                import base64
+                import hashlib
+                mime, fallback = get("/static/vue-3.5.13.global.prod.js")
+                self.assertEqual(mime, "text/javascript")
+                digest = base64.b64encode(hashlib.sha384(fallback.encode()).digest()).decode()
+                _, loader = get("/static/vue.js")
+                self.assertIn("sha384-" + digest, loader)
+                self.assertIn("https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js", loader)
+                for path in ("/static/../studio.py", "/static/missing.js", "/static/"):
+                    get(path, 404)
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_identical_books_and_legacy_project(self):
         with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)):
             digest = sha256(b"same")

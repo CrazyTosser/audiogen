@@ -1,0 +1,119 @@
+#lex {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: min(var(--sidebar-width), 94vw);
+  background: #fff;
+  z-index: 8;
+  padding: 22px 18px;
+  box-shadow: 2px 0 15px #153e3614;
+  overflow: auto;
+}
+#lex h2 {
+  font-size: 19px;
+  margin: 0 auto 0 0;
+}
+#lexBook {
+  overflow-wrap: anywhere;
+  color: #17604d;
+  font-weight: 600;
+}
+#lex input {
+  width: 100%;
+  margin: 6px 0 10px;
+  padding: 10px;
+  font-size: 17px;
+}
+#lex p {
+  font-size: 14px;
+  line-height: 1.45;
+}
+#lex .line {
+  gap: 7px;
+}
+#entries .line {
+  padding: 9px 0;
+  border-bottom: 1px solid #e6ebe4;
+}
+#entries button:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+  border: none;
+  font: 19px Georgia;
+}
+#lexError {
+  color: #ad322a;
+}
+@media (max-width: 980px) {
+  #lex {
+    box-shadow: 4px 0 36px #10292242;
+  }
+}
+#sections {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0;
+}
+#sections button {
+  padding: 9px 5px;
+  flex: 1;
+  font-size: 14px;
+}
+#sections [aria-pressed='true'] {
+  background: #17604d;
+  color: white;
+}
+#lexScope {
+  width: 100%;
+  margin-top: 5px;
+}
+#entries small {
+  display: block;
+  color: #946313;
+  font: 12px system-ui;
+}
+#wordMenu {
+  position: fixed;
+  z-index: 20;
+  width: min(295px, 95vw);
+  max-height: 95vh;
+  overflow: auto;
+  background: white;
+  border: 1px solid #d5dad3;
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: 0 10px 40px #10292233;
+}
+#wordMenu strong {
+  display: block;
+  overflow-wrap: anywhere;
+  padding: 7px 10px;
+}
+#wordMenu button {
+  display: block;
+  width: 100%;
+  border: 0;
+  text-align: left;
+  padding: 9px 10px;
+  font-size: 14px;
+}
+#wordMenu button:focus-visible {
+  background: #e2f1e4;
+}
+#stressChoices {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+#stressChoices button {
+  padding: 5px 9px;
+  font-size: 17px;
+}
+#stressChoices button[aria-pressed='true'] {
+  background: #17604d;
+  color: white;
+}

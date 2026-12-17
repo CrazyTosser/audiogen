@@ -1,0 +1,32 @@
+.editor-controls {
+  position: fixed;
+  bottom: 0;
+  background: white;
+  left: var(--sidebar-offset);
+  gap: 8px;
+  right: 0;
+  padding: 14px 5%;
+  border-top: 1px solid #ddd;
+}
+#msg {
+  color: #215847;
+  max-width: 50vw;
+  max-height: 80px;
+  overflow: auto;
+}
+#msg.error {
+  color: #ac332a;
+}
+#merge {
+  border-color: #168169;
+}
+#save {
+  background: #e2f1e4;
+}
+#listen {
+  color: #fff;
+  background: #17604d;
+}
+.editor-controls:has(#stopListen:not([hidden])) > button:not(#listen, #stopListen) {
+  display: none;
+}

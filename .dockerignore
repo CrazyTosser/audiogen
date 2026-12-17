@@ -9,3 +9,10 @@
 !studio_app/*.py
 studio_app/__pycache__/
 !studio.html
+!static/
+!static/*.css
+!static/*.js
+!static/vue.LICENSE
+!static/components/
+!static/components/*.js
+!static/components/*.css
