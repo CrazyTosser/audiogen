@@ -31,6 +31,18 @@ async function run() {
   const tick = Vue.nextTick
   const rows = () => document.querySelectorAll('article')
   check(rows().length === 2, 'Demo chapter')
+  const previousVoice = model.voice
+  model.voice = 'Ryan'
+  await tick()
+  check(get('engine').value === 'sdpa-b2', 'Default neural engine')
+  get('mixedTakes').click()
+  await tick()
+  check(model.mixedTakes, 'Mixed takes')
+  model.mixedTakes = false
+  check(get('profile').options.length === 3, 'Intonation profiles')
+  check(rows()[0].textContent.includes('Записать дубли'), 'Takes button')
+  model.voice = previousVoice
+  await tick()
   const footer = document.querySelector('footer')
   check(getComputedStyle(footer).position === 'fixed', 'Editor controls stylesheet')
   check(getComputedStyle(get('batchReport')).display === 'none', 'Hidden report')

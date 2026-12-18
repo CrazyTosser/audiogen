@@ -1,5 +1,5 @@
 import { fragments, autoAccent, model, state, status } from '../core.js'
-import { stopListening, locked, generate } from '../editor.js'
+import { chooseTake, stopListening, locked, generate } from '../editor.js'
 import { cancelJob } from '../queue.js'
 import { computed, ref, onMounted, onUnmounted } from '../vue.js'
 
@@ -113,15 +113,26 @@ export default {
           ref="player"
           controls
           preload="none"
-          @play="stopListening()"
+          @play="playOne($event)"
           :hidden="!hasAudio(i)"
           :src="hasAudio(i)?'/'+state.id+'/'+state.rows[i].audio+'?v='+state.version:null"
         ></audio>
         <button class="cancel" :hidden="!locked(i)" @click="cancelJob(state.id,i)">Отменить</button>
+        <button v-if="!['Irina','Pavel'].includes(model.voice)" :disabled="locked(i)||stopping"
+                @click="generate(i,undefined,model.takeCount)">Записать дубли ({{model.takeCount}})</button>
         <button class="gen" :disabled="locked(i)||stopping" @click="generate(i)">
           {{hasAudio(i)?'Переозвучить':'Озвучить'}}
         </button>
       </div>
+      <section v-if="state.rows[i].takes?.length && row.text===state.rows[i].text && row.speaker===(state.rows[i].speaker||'')">
+        <small>Выбранная запись заменит основную. Остальные дубли удалятся.</small>
+        <div class="line" v-for="(take,n) in state.rows[i].takes" :key="take">
+          <span>Дубль {{n+1}}</span>
+          <small v-if="state.rows[i].takeInfo?.[take]">{{describeTake(state.rows[i].takeInfo[take])}}</small>
+          <audio controls preload="none" @play="playOne($event)" :src="'/'+state.id+'/'+take"></audio>
+          <button :disabled="state.active" @click="chooseTake(i,take)">Выбрать дубль {{n+1}}</button>
+        </div>
+      </section>
     </article>
   `,
   props: { row: Object, i: Number },
@@ -148,8 +159,17 @@ export default {
       accent,
       locked,
       hasAudio,
-      stopListening,
-      generate,
+      playOne(event) {
+        stopListening()
+        for (const other of document.querySelectorAll('audio')) {
+          if (other !== event.target && !other.paused) other.pause()
+        }
+      },
+      generate, chooseTake,
+      describeTake({ profile, temperature }) {
+        const labels = { stable: 'Стабильная', narrator: 'Дикторская', expressive: 'Художественная' }
+        return labels[profile] + ' · температура ' + temperature.toLocaleString('ru-RU')
+      },
       rowLabel: computed(() => {
         const job = model.state.jobs?.[props.i]
         const audio = hasAudio(props.i) ? 'Готово' : 'Без записи'

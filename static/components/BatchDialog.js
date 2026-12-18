@@ -55,6 +55,7 @@ export default {
           book: book.value,
           voice: voice.value,
           chapters,
+          engine: model.engine, profile: model.profile,
           continuous: model.continuous,
         })
         const failed = Object.entries(result.failed).map(([n, why]) => 'Глава ' + n + ' — ' + why)
