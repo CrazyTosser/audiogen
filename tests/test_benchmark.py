@@ -58,13 +58,44 @@ class BenchmarkTest(unittest.TestCase):
                 return [np.ones(1000)], 2000
 
             baseline.generate_custom_voice.side_effect = batch
-            for name, size in benchmark.MODES.items():
+            for name, size in {**benchmark.MODES, **benchmark.FLASH}.items():
                 benchmark.worker(folder, name)
                 data = json.loads((folder / f"{name}.json").read_text(encoding="utf8"))
                 self.assertEqual(len(data["rows"]), 17)
                 self.assertEqual(data["batches"][0]["count"], size)
                 self.assertEqual(data["batches"][-1]["count"], 1)
-                self.assertAlmostEqual(data["seconds"], sum(b["seconds"] for b in data["batches"]))
+                self.assertAlmostEqual(data["synthesis_s"], sum(b["seconds"] for b in data["batches"]))
             benchmark.leaderboard(folder, config, benchmark.MODES, {"sdpa-b16": "OOM"})
             self.assertIn("OOM", (folder / "index.html").read_text(encoding="utf8"))
             self.assertEqual(len(list(folder.glob("ab-*.html"))), 5)
+
+    def test_book(self):
+        texts, chapters = benchmark.book_input(Path("demo.fb2"), 2)
+        self.assertEqual(len(texts), sum(c["count"] for c in chapters))
+        self.assertEqual(chapters[1]["first"], chapters[0]["count"]+1)
+        with self.assertRaises(ValueError):
+            benchmark.book_input(Path("demo.fb2"), 3)
+
+    def test_parallel(self):
+        import copy
+        base = dict(engine="faster-2gpu-x2", gpu="3060", peak_mib=4000, batches=[])
+        parts = [dict(base, started=10, finished=12+i,
+                      rows=[dict(index=j, audio=1) for j in range(i+1, 18, 4)]) for i in range(4)]
+        report = benchmark.combine(copy.deepcopy(parts), 17)
+        self.assertEqual(report["seconds"], 5)
+        self.assertEqual(report["rtf"], 5/17)
+        self.assertEqual([r["index"] for r in report["rows"]], list(range(1,18)))
+        with self.assertRaises(ValueError):
+            benchmark.combine(parts, 18)
+
+    def test_resources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            benchmark.save(folder / "test.json", dict(started=1, finished=3))
+            samples = [dict(time=i, cpu_pct=i, ram_mib=100, gpu={"0": {"watts": i}, "1": {}})
+                       for i in range(5)]
+            (folder / "test-resources.jsonl").write_text("\n".join(map(json.dumps, samples)))
+            benchmark.resources(folder, "test")
+            stats = json.loads((folder / "test.json").read_text())["resources"]
+            self.assertEqual(stats["samples"], 3)
+            self.assertEqual(stats["gpu"]["0"]["watts"], {"avg": 2, "peak": 3})

@@ -1,8 +1,9 @@
 services:
-  benchmark:
+  benchmark: &base
     profiles: [bench]
     build:
       context: .
+      target: standard
       additional_contexts:
         reader: service:reader
     network_mode: none
@@ -19,4 +20,19 @@ services:
           devices:
             - driver: nvidia
               device_ids: ["${BENCH_GPU:-0}"]
+              capabilities: [gpu]
+
+  benchmark-full:
+    <<: *base
+    build:
+      context: .
+      target: extended
+      additional_contexts:
+        reader: service:reader
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0", "1"]
               capabilities: [gpu]

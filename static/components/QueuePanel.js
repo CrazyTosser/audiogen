@@ -70,7 +70,12 @@ export default {
         if (job === 'queued') queued++
         if (job === 'done') done++
         if (job === 'failed') failed++
-        if (job === 'done') model.state.rows[i].audio = model.batches[model.state.id].audio[key]
+        if (job === 'done') {
+          const batch = model.batches[model.state.id]
+          model.state.rows[i].audio = batch.audio[key]
+          model.state.rows[i].takeInfo = batch.takeInfo?.[key] || {}
+          model.state.rows[i].takes = batch.takes?.[key] || []
+        }
       }
       const cancelled = Object.values(jobs).filter((x) => x === 'cancelled').length
       if (model.batches[model.state.id].cancelled) {
@@ -126,7 +131,7 @@ export default {
           if (updated.version !== model.state.version || updated.active) return
           model.state.active = false
           model.state.jobs = {}
-          model.state.rows.forEach((row, i) => (row.audio = updated.rows[i].audio))
+          model.state.rows.forEach((row, i) => Object.assign(row, {audio: updated.rows[i].audio, takes: updated.rows[i].takes, takeInfo: updated.rows[i].takeInfo}))
           status(updated.error || 'Есть несохранённые правки', !!updated.error)
           return
         }

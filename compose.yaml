@@ -3,6 +3,10 @@ services:
     extends:
       file: benchmarks/compose.yaml
       service: benchmark
+  benchmark-full:
+    extends:
+      file: benchmarks/compose.yaml
+      service: benchmark-full
   download:
     profiles: [setup]
     image: audiogen:qwen

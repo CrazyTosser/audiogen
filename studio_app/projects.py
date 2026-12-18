@@ -31,7 +31,16 @@ def recording(folder, i, row):
     return folder / f"{slot}-{sha256(identity).hexdigest()[:20]}.wav"
 
 
+def alternatives(path):
+    manifest = path.with_suffix(".takes.json")
+    if manifest.exists():
+        return json.loads(manifest.read_text(encoding="utf8"))
+    return []
+
+
 def clear_audio(folder, slot=None, keep=None):
+    for manifest in folder.glob("*.takes.json" if slot is None else f"{slot}-*.takes.json"):
+        manifest.unlink()
     removed = 0
     for path in folder.glob("*.wav" if slot is None else f"{slot}-*.wav"):
         if path == keep or not re.fullmatch(r"(chapter|assembly|[0-9]+-[a-f0-9]{20})[.]wav", path.name):
@@ -42,9 +51,11 @@ def clear_audio(folder, slot=None, keep=None):
 
 
 def view(folder, state):
-    rows = [dict(row, audio=path.name if path.exists() else None)
-            for i, row in enumerate(state["rows"]) for path in [recording(folder, i, row)]]
-    public = {k: v for k, v in state.items() if k != "checkpoint"}
+    rows = [dict(row, audio=path.name if path.exists() else None, takes=list(takes),
+                 takeInfo=takes if isinstance(takes, dict) else {})
+            for i, row in enumerate(state["rows"]) for path in [recording(folder, i, row)]
+            for takes in [alternatives(path)]]
+    public = {k: v for k, v in state.items() if k != "checkpoint" and not k.startswith("_")}
     rules = dictionaries(state["book"])
     return dict(public, lexicons=rules, accents=list(rules["book"]["stress"].values()), saved="checkpoint" in state, rows=rows, id=folder.name, active=folder.name in runtime.busy, jobs=runtime.progress.get(folder.name, {}).copy(),
                 error=runtime.errors.get(folder.name), compiled=(folder / "chapter.wav").exists())
