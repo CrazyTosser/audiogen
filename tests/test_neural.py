@@ -8,6 +8,42 @@ import neural
 
 
 class Pipeline(unittest.TestCase):
+    def test_guard_retries_before_writing(self):
+        import numpy as np
+        from unittest.mock import MagicMock
+        sf = MagicMock()
+        text = "Город ещё спал."
+        with tempfile.TemporaryDirectory() as folder, patch.dict("sys.modules", {
+                "torch": MagicMock(), "soundfile": sf}), patch.object(
+                neural, "gpu_index", 0, create=True), patch.object(neural, "model", create=True) as model:
+            path = Path(folder) / "take.wav"
+            path.write_bytes(b"old")
+            generate = model.generate_custom_voice
+            long = ([np.ones(65000)], 100)
+            generate.return_value = long
+            with self.assertRaisesRegex(ValueError, "3 попыток"):
+                neural.synthesize(text, path, "Ryan")
+            self.assertEqual(generate.call_count, 3)
+            sf.write.assert_not_called()
+            self.assertEqual(path.read_bytes(), b"old")
+            generate.reset_mock()
+            generate.side_effect = [long, ([np.ones(180)], 100)]
+            sf.write.side_effect = lambda dest, *args, **kw: dest.write_bytes(b"valid")
+            neural.synthesize(text, path, "Ryan")
+            self.assertEqual(generate.call_count, 2)
+            self.assertEqual(path.read_bytes(), b"valid")
+            self.assertEqual(generate.call_args_list[0], generate.call_args_list[1])
+            self.assertLess(generate.call_args.kwargs["max_new_tokens"],
+                            neural.speech_limits(text * 10, 50)[1])
+
+    def test_guard_rejects_stretched_short_takes(self):
+        import numpy as np
+        with patch.object(neural, "model", create=True) as model:
+            model.generate_custom_voice.return_value = ([np.ones(300)], 100)
+            with self.assertRaises(ValueError):
+                neural.render_qwen("Утро", "Ryan", guard=True)
+            self.assertEqual(model.generate_custom_voice.call_count, 3)
+
     def test_resume_and_order(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -150,6 +186,12 @@ class Pipeline(unittest.TestCase):
         self.assertIn("Кэмбридж: stress syllable 1", style)
         self.assertIn("Замок: stress syllable 1", style)
         self.assertIn("замок: stress syllable 2", style)
+        self.assertEqual(style.lower().count("замок"), 2)
+        self.assertNotIn("кЭмбридж", style)
+        self.assertEqual(neural.narration_prompt("До́м."), ("Дом.", neural.STYLE))
+        spoken, style = neural.narration_prompt("Со́нце взошло.")
+        self.assertEqual(spoken, "Сонце взошло.")
+        self.assertEqual(style.lower().count("сонце"), 1)
         self.assertNotIn("\u0301", style)
         self.assertIn("syllable 2", neural.narration_prompt("Кэмбри́дж")[1])
 

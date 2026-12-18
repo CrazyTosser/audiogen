@@ -1,17 +1,29 @@
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 
-import neural
+from .gpu import Devices
 from . import settings
 
 
 lock = threading.RLock()
 workers = Queue()
 for gpu in range(2):
-    workers.put(None if settings.WINDOWS else ProcessPoolExecutor(1, initializer=neural.initialize,
-                initargs=(gpu,), mp_context=neural.multiprocessing.get_context("spawn")))
+    workers.put(None)
+devices = Devices()
+
+
+def acquire(engine):
+    return workers.get() if settings.WINDOWS else devices.get(engine)
+
+
+def release(pool):
+    if pool is None:
+        workers.put(None)
+    else:
+        devices.put(pool)
+
 
 worker_stats = {}
 started = time.time()
@@ -20,7 +32,7 @@ busy = set()
 pending_runs = {}
 progress = {}
 errors = {}
-background = ThreadPoolExecutor(2, thread_name_prefix="chapter")
+background = ThreadPoolExecutor(4, thread_name_prefix="chapter")
 
 batches = {}
 listeners = set()
@@ -39,4 +51,4 @@ def snapshot():
     with lock:
         return {key: dict(book=b["book"], chapter=b["chapter"], voice=b["voice"], version=b["version"],
                           cancelled=b["cancelled"], groups=b["groups"].copy(), speakers=b["speakers"].copy(), texts=b["texts"].copy(), audio=b["audio"].copy(),
-                          jobs=progress[key].copy()) for key, b in batches.items()}
+                          takeInfo=b.get("takeInfo", {}).copy(), takes=b.get("takes", {}).copy(), jobs=progress[key].copy()) for key, b in batches.items()}

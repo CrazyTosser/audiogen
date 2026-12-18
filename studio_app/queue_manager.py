@@ -1,8 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import neural
-from . import runtime
-from .projects import load, recording
+from . import runtime, settings
+from .projects import alternatives, load, recording
 from .runtime import notify_queue
 from .synthesis import live, run_take, take_groups
 from neural import log
@@ -14,7 +14,7 @@ def queue_fragments(folder, state, index, group, continuous):
     rows = state["rows"]
     paths = [recording(folder, i, row) for i, row in enumerate(rows)]
     selected = group or [i for i, path in enumerate(paths)
-                if i == index or (index is None and not path.exists())]
+                if i == index or (index is None and not path.exists() and not alternatives(path))]
     runtime.progress.setdefault(key, {}).update(dict.fromkeys(selected, "queued"))
     runtime.busy.add(key)
     runtime.pending_runs[key] = runtime.pending_runs.get(key, 0) + 1
@@ -28,6 +28,8 @@ def queue_fragments(folder, state, index, group, continuous):
     failures = batch.setdefault("failures", {})
     for i in selected:
         failures.pop(i, None)
+        batch.get("takes", {}).pop(i, None)
+        batch.get("takeInfo", {}).pop(i, None)
     if failures:
         runtime.errors[key] = next(iter(failures.values()))
     else:
@@ -64,7 +66,7 @@ def cancel(key, data):
 def process_chapter(folder, state, groups, strict):
     key = folder.name
     try:
-        with ThreadPoolExecutor(2) as executor:
+        with ThreadPoolExecutor(2 if settings.WINDOWS else 4) as executor:
             jobs = [executor.submit(run_take, folder, state, group, strict) for group in groups]
             # Task failures are recorded by run_take against the original token.
         for job in jobs:

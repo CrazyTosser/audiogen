@@ -1,4 +1,6 @@
 import shutil
+import json
+import secrets
 import tempfile
 import time
 from pathlib import Path
@@ -17,8 +19,19 @@ def live(key, i, token):
     return runtime.batches[key]["tokens"].get(i) == token and runtime.progress[key][i] in ("queued", "running")
 
 
-def gpu_synthesis(pool, text, target, voice):
-    result = pool.submit(neural.synthesize, text, target, voice).result()
+def take_plan(profile, count, mixed):
+    profiles = [profile]
+    if mixed:
+        profiles.extend(p for p in ("expressive", "stable", "narrator") if p != profile)
+    plan = [dict(profile=p, temperature=neural.PROFILES[p][0]) for p in profiles]
+    if mixed:
+        plan.extend([dict(profile="narrator", temperature=.4),
+                     dict(profile="expressive", temperature=.75)])
+    return (plan * count)[:count]
+
+
+def gpu_synthesis(pool, text, target, voice, profile=None, temperature=None):
+    result = pool.submit(neural.synthesize, text, target, voice, profile, temperature).result()
     with runtime.lock:
         runtime.worker_stats[result["gpu"]] = dict(result, completed=time.time())
 
@@ -28,7 +41,7 @@ def generate(folder, voice, i, row):
     path = recording(folder, i, row)
     temp = folder / f".job-{token}-{i+1}.wav"
     log.debug("worker.wait id=%s run=%d fragment=%d", key, token, i+1)
-    pool = runtime.workers.get()
+    pool = runtime.acquire(row.get('_engine', 'sdpa-b2'))
     try:
         with runtime.lock:
             if not live(key, i, token):
@@ -37,10 +50,43 @@ def generate(folder, voice, i, row):
             log.debug("job.running id=%s run=%s fragment=%d voice=%s chars=%d", key, token, i+1, voice, len(row["text"]))
             notify_queue()
         temp.unlink(missing_ok=True)
-        if settings.WINDOWS:
-            render([plain(row.get("spoken", row["text"]))], temp, voice, 1)
-        else:
-            gpu_synthesis(pool, row.get("spoken", row["text"]), temp, voice)
+        count = row.get("_takes", 1)
+        text = row.get("spoken", row["text"])
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            staged = []
+            plan = take_plan(row.get("_profile", "narrator"), count, row.get("_mixed", False))
+            for n, params in enumerate(plan):
+                with runtime.lock:
+                    if not live(key, i, token):
+                        return
+                log.debug("take.start fragment=%d take=%d/%d engine=%s settings=%s",
+                          i+1, n+1, count, row.get("_engine"), params)
+                target = temp if count == 1 else Path(tmp) / f"{n}.wav"
+                if settings.WINDOWS:
+                    render([plain(text)], target, voice, 1)
+                else:
+                    gpu_synthesis(pool, text, target, voice, **params)
+                staged.append(target)
+            if count > 1:
+                with runtime.lock:
+                    if not live(key, i, token):
+                        return
+                    slot = row.get("slot", i)
+                    names = [f"{slot}-{secrets.token_hex(10)}.wav" for _ in staged]
+                    manifest = path.with_suffix(".takes.json")
+                    old = json.loads(manifest.read_text()) if manifest.exists() else []
+                    for src, name in zip(staged, names):
+                        src.replace(folder / name)
+                    draft = Path(tmp) / "manifest"
+                    info = {} if settings.WINDOWS else dict(zip(names, plan))
+                    draft.write_text(json.dumps(info or names))
+                    draft.replace(manifest)
+                    for name in old:
+                        (folder / name).unlink(missing_ok=True)
+                    runtime.batches[key]["audio"][i] = path.name if path.exists() else None
+                    runtime.batches[key].setdefault("takes", {})[i] = names
+                    runtime.batches[key].setdefault("takeInfo", {})[i] = info
+                return
         with runtime.lock:
             if live(key, i, token):
                 temp.replace(path)
@@ -50,7 +96,7 @@ def generate(folder, voice, i, row):
             else:
                 log.debug("job.discard id=%s fragment=%d", key, i+1)
     finally:
-        runtime.workers.put(pool)
+        runtime.release(pool)
         temp.unlink(missing_ok=True)
         temp.with_suffix(".tmp.wav").unlink(missing_ok=True)
 
@@ -126,7 +172,8 @@ def synthesize_group(folder, state, indices, strict):
             log.debug("continuous.fallback id=%s fragments=%s", folder.name, indices)
     for i in indices:
         row = state["rows"][i]
-        tracked(folder, row.get("speaker") or state["voice"], i, row, state["version"])
+        tracked(folder, row.get("speaker") or state["voice"], i,
+                dict(row, **{k: v for k, v in state.items() if k.startswith("_")}), state["version"])
 
 
 class SplitError(ValueError):
@@ -138,7 +185,7 @@ def continuous_take(folder, state, indices):
     rows = state["rows"]
     voice = rows[indices[0]].get("speaker") or state["voice"]
     texts = [rows[i].get("spoken", rows[i]["text"]) for i in indices]
-    pool = runtime.workers.get()
+    pool = runtime.acquire(state.get('_engine', 'sdpa-b2'))
     try:
         with runtime.lock:
             if not all(live(key, i, token) for i in indices):
@@ -152,7 +199,7 @@ def continuous_take(folder, state, indices):
             if settings.WINDOWS:
                 render([plain(text)], take, voice, 1)
             else:
-                gpu_synthesis(pool, text, take, voice)
+                gpu_synthesis(pool, text, take, voice, state.get("_profile"))
             files = [recording(folder, i, rows[i]) for i in indices]
             staged = [Path(tmp) / path.name for path in files]
             try:
@@ -199,4 +246,4 @@ def continuous_take(folder, state, indices):
             notify_queue()
         raise
     finally:
-        runtime.workers.put(pool)
+        runtime.release(pool)

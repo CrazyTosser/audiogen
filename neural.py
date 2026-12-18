@@ -38,7 +38,14 @@ SAMPLING = dict(temperature=0.65, top_p=0.9, subtalker_temperature=0.7,
                 subtalker_top_p=0.9, non_streaming_mode=True)
 
 
-def initialize(index):
+PROFILES = {
+    "narrator": (.5, .9, "Use a calm conversational narrator's voice with natural pauses."),
+    "stable": (.3, .8, "Keep expression minimal and the pace even."),
+    "expressive": (.65, .9, "Allow subtle natural breathing and emotion appropriate to the scene."),
+}
+
+
+def initialize(index, attention=None):
     global model, gpu_index
     gpu_index = index
     import torch
@@ -47,9 +54,9 @@ def initialize(index):
         raise RuntimeError(f"CUDA worker {index} unavailable, visible GPUs: {torch.cuda.device_count()}")
     torch.cuda.set_device(index)
     torch.set_num_threads(2)
-    attention = os.getenv("AUDIOGEN_ATTN", "sdpa")
-    if attention not in ("sdpa", "eager"):
-        raise ValueError("AUDIOGEN_ATTN must be sdpa or eager")
+    attention = attention or os.getenv("AUDIOGEN_ATTN", "sdpa")
+    if attention not in ("sdpa", "eager", "flash_attention_2"):
+        raise ValueError("AUDIOGEN_ATTN must be sdpa, eager or flash_attention_2")
     log.debug("model.load gpu=%s device=%s", index, torch.cuda.get_device_name(index))
     model = Qwen3TTSModel.from_pretrained(
         str(WEIGHTS), device_map=f"cuda:{index}", dtype=torch.bfloat16,
@@ -80,11 +87,11 @@ def narration_prompt(text):
         if pos < 0 or word[pos].lower() not in "аеёиоуыэюя":
             continue
         syllable = len(re.findall("[аеёиоуыэюя]", word[:pos+1], re.I))
-        cue = word[:pos].lower() + word[pos].upper() + word[pos+1:].lower()
-        hints.append(f"{word}: stress syllable {syllable} ({cue})")
+        if len(re.findall("[аеёиоуыэюя]", word, re.I)) > 1:
+            hints.append(f"{word}: stress syllable {syllable}")
     style = STYLE
     if hints:
-        style += " Russian lexical stress in reading order, without extra emphasis: " + "; ".join(hints) + "."
+        style += " Keep the same pace and vowel length. Russian word stress in reading order: " + "; ".join(hints) + "."
     return plain(text).strip(), style
 
 
@@ -97,23 +104,46 @@ def prepare_take(text):
     return text, style, syllables, short
 
 
-def render_qwen(text, speaker, job="", *, generate=None, first_take=None):
+def speech_limits(text, syllables):
+    # Leave room for deliberate reading, pauses, and non-Cyrillic names.
+    letters = sum(c.isalnum() for c in text)
+    pauses = len(re.findall(r"[.,!?;:…—]+", text))
+    seconds = max(4.5, 1.8 + .43 * max(syllables, letters / 3) + .4 * pauses)
+    # 12.5 codec frames/s. A capped take should exceed the acceptance
+    # threshold even after the decoder drops the last frame.
+    return seconds, int((seconds + 1) * 12.5) + 1
+
+
+def render_qwen(text, speaker, job="", *, generate=None, first_take=None, guard=False, profile=None, temperature=None):
     import numpy as np
     if generate is None:
         generate = model.generate_custom_voice
     text, style, syllables, short = prepare_take(text)
     target = .20 + .24 * syllables
+    limit, tokens = speech_limits(text, syllables)
+    options = dict(SAMPLING)
+    if profile:
+        default_temp, top_p, instruction = PROFILES[profile]
+        options.update(temperature=default_temp if temperature is None else temperature, top_p=top_p)
+        style += " " + instruction
+    if guard:
+        options["max_new_tokens"] = tokens
+    attempts = 3 if short or guard else 1
     best = None
-    for attempt in range(3 if short else 1):
+    for attempt in range(attempts):
         log.debug("tts.attempt job=%s attempt=%d short=%s", job, attempt+1, short)
         if attempt == 0 and first_take is not None:
             samples, rate = first_take
         else:
             audio, rate = generate(
-                text=text, language="Russian", speaker=speaker, instruct=style, **SAMPLING)
+                text=text, language="Russian", speaker=speaker, instruct=style, **options)
             samples = audio[0]
         log.debug("tts.output job=%s samples=%d rate=%d", job, samples.size, rate)
-        if not samples.size or not np.isfinite(samples).all():
+        if rate <= 0 or not samples.size or not np.isfinite(samples).all():
+            continue
+        if guard and samples.size / rate > limit:
+            log.warning("tts.too_long job=%s attempt=%d/%d seconds=%.2f limit=%.2f tokens=%d",
+                        job, attempt+1, attempts, samples.size / rate, limit, tokens)
             continue
         if not short:
             return samples, rate
@@ -125,6 +155,10 @@ def render_qwen(text, speaker, job="", *, generate=None, first_take=None):
             continue
         start, stop = int(active[0]), int(active[-1]) + 1
         duration = (stop - start) / rate
+        if guard and duration > max(1.25, 2 * target):
+            log.warning("tts.short_stretched job=%s attempt=%d/%d seconds=%.2f",
+                        job, attempt+1, attempts, duration)
+            continue
         if duration < .09 * syllables:
             continue
         log.debug("tts.duration job=%s seconds=%.3f target=%.3f", job, duration, target)
@@ -134,18 +168,21 @@ def render_qwen(text, speaker, job="", *, generate=None, first_take=None):
         if target * .55 <= duration <= target * 1.35:
             break
     if best is None:
+        if guard:
+            raise ValueError(f"Нет подходящего дубля после {attempts} попыток (лимит {limit:.1f} с)")
         raise ValueError("Invalid or empty speech")
     return best[1], best[2]
 
 
-def synthesize(text, path, speaker):
+def synthesize(text, path, speaker, profile=None, temperature=None, *, generate=None):
     import soundfile as sf
     start = time.monotonic()
     log.debug("tts.start path=%s voice=%s chars=%d", path, speaker, len(text))
     import torch
     torch.cuda.reset_peak_memory_stats(gpu_index)
     with torch.inference_mode():
-        samples, rate = render_qwen(text, speaker, path.name)
+        samples, rate = render_qwen(text, speaker, path.name, guard=True, generate=generate,
+                                    profile=profile, temperature=temperature)
     temp = path.with_suffix(".tmp.wav")
     sf.write(temp, samples, rate, subtype="PCM_16")
     temp.replace(path)

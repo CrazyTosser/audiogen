@@ -7,13 +7,21 @@ from . import runtime
 from . import settings
 from .lexicon import apply_accents, edit_accent
 from .library import books, normalized_rows, prepared
-from .projects import chapter_state, clear_audio, load, open_chapter, project_key, save, view
+from .projects import alternatives, chapter_state, clear_audio, load, open_chapter, project_key, recording, save, view
 from .queue_manager import cancel, process_chapter, queue_fragments
 from .runtime import notify_queue
 from audiogen import chapters
 from neural import log
 from preparation import dictionary
 from prosody import fragments, plain
+
+
+def options(data):
+    engine = data.get("engine", "sdpa-b2")
+    profile = data.get("profile", "narrator")
+    if engine not in ("sdpa-b2", "faster") or profile not in neural.PROFILES:
+        raise ValueError("Неизвестный движок или профиль.")
+    return dict(engine=engine, profile=profile)
 
 
 def enqueue_book(data):
@@ -48,7 +56,7 @@ def enqueue_book(data):
                 elif current["compiled"]:
                     result["ready"].append(n)
                 else:
-                    dispatch("enqueue", dict(id=current["id"], version=current["version"], continuous=data.get("continuous", False)))
+                    dispatch("enqueue", dict(id=current["id"], version=current["version"], continuous=data.get("continuous", False), **options(data)))
                     result["queued"].append(n)
         except Exception as exc:
             log.exception("batch.failed book=%s chapter=%d", book.name, n)
@@ -144,6 +152,23 @@ def dispatch(action, data):
             return view(folder, state)
         occupied = {i for i, job in runtime.progress.get(key, {}).items() if job in ("queued", "running")}
         index = data.get("index")
+        if action == "choose-take":
+            if key in runtime.busy or type(index) is not int or not 0 <= index < len(rows):
+                raise ValueError("Дождитесь завершения озвучки главы.")
+            row = rows[index]
+            dest = recording(folder, index, row)
+            name = data.get("take")
+            if name not in alternatives(dest) or not isinstance(name, str) or name != folder.joinpath(name).name:
+                raise ValueError("Дубль устарел.")
+            (folder / name).replace(dest)
+            clear_audio(folder, row.get("slot", index), keep=dest)
+            (folder / "chapter.wav").unlink(missing_ok=True)
+            state["version"] += 1
+            save(folder, state)
+            if all(recording(folder, j, r).exists() for j, r in enumerate(rows)):
+                groups = queue_fragments(folder, state, None, None, False)
+                runtime.background.submit(process_chapter, folder, state, groups, False)
+            return view(folder, state)
         accents_changed = action in ("generate", "enqueue") and key not in runtime.busy and apply_accents(state)
         group = data.get("group") if action in ("generate", "enqueue") else None
         if group is not None:
@@ -160,6 +185,13 @@ def dispatch(action, data):
                 raise ValueError("Дождитесь окончания общего дубля.")
             if index is not None and (type(index) != int or not 0 <= index < len(rows)):
                 raise ValueError("Неверный номер фрагмента.")
+            config = options(data)
+            takes = data.get("takes", 1)
+            mixed = data.get("mixed", False)
+            if type(mixed) is not bool or (mixed and takes == 1):
+                raise ValueError("Смешанный режим доступен для нескольких дублей.")
+            if type(takes) is not int or not 1 <= takes <= 5 or (takes > 1 and index is None):
+                raise ValueError("Для дублей выберите один фрагмент и до пяти вариантов.")
             if index in occupied or (index is None and key in runtime.busy):
                 raise ValueError("Задание уже в очереди.")
         if action == "save":
@@ -212,6 +244,7 @@ def dispatch(action, data):
             if key in runtime.busy:
                 notify_queue()
             return view(folder, state)
+        state.update(_engine=config["engine"], _profile=config["profile"], _takes=takes, _mixed=mixed)
         groups = queue_fragments(folder, state, index, group, data.get("continuous"))
         if action == "enqueue":
             runtime.background.submit(process_chapter, folder, state, groups, bool(group))

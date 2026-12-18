@@ -56,7 +56,14 @@ async function save(merge, checkpoint = false) {
 async function openChapter() {
   draw(await api('open', { book: book.value, chapter: +chapter.value, voice: voice.value }))
 }
-function generate(index, group) {
+export function chooseTake(index, take) {
+  task('Сохранение дубля…', async () => {
+    stopListening()
+    await save()
+    draw(await api('choose-take', { id: model.state.id, version: model.state.version, index, take }))
+  })
+}
+function generate(index, group, takes = 1) {
   task('Подготовка очереди…', async () => {
     await save()
     draw(
@@ -64,7 +71,7 @@ function generate(index, group) {
         id: model.state.id,
         version: model.state.version,
         index,
-        group,
+        group, takes, mixed: takes > 1 && model.mixedTakes, engine: model.engine, profile: model.profile,
         continuous: index === undefined && model.continuous,
       }),
     )
