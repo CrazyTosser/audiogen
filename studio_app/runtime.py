@@ -5,10 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 
 from .gpu import Devices
-from . import settings
+from . import settings, queue_store
 
 
 lock = threading.RLock()
+queue_changed = threading.Condition(lock)
+paused = False
 workers = Queue()
 for gpu in range(2):
     workers.put(None)
@@ -43,13 +45,35 @@ listeners = set()
 run = {}
 
 
+def restore_pause():
+    global paused
+    with lock:
+        paused = queue_store.pause(settings.OUT)
+
+
+def set_paused(value):
+    global paused
+    if type(value) is not bool:
+        raise ValueError("Укажите состояние паузы.")
+    with lock:
+        paused = queue_store.pause(settings.OUT, value)
+        notify_queue()
+        return {"paused": paused}
+
+
+def active_time():
+    if "frozen" in run:
+        return run["frozen"] - run.get("idle", 0)
+    return time.monotonic() - run.get("idle", 0)
+
+
 def begin_run():
     run.clear()
     run.update(start=time.monotonic(), audio=0.0, units=0.0, count=0)
 
 
 def end_run():
-    run["end"] = time.monotonic()
+    run["end"] = active_time()
 
 
 def completed(key, index, paths):
@@ -65,7 +89,7 @@ def completed(key, index, paths):
     run["audio"] += seconds
     run["units"] += batches[key]["units"][index]
     run["count"] += 1
-    run["last"] = time.monotonic()
+    run["last"] = active_time()
 
 
 def metrics():
@@ -81,15 +105,21 @@ def metrics():
         if remaining:
             pending += remaining
             by_book[batch["book"]] = pending
-    now = time.monotonic()
+    now = active_time()
     forecasts = []
     for book, units in by_book.items():
         seconds = elapsed * units / run["units"] - (now - run["last"])
-        forecasts.append(dict(book=book, seconds=round(seconds) if seconds > 0 else None))
+        forecasts.append(dict(book=book, seconds=round(seconds) if seconds > 0 and not paused else None))
     return dict(totalRtf=round(elapsed / run["audio"], 3), forecasts=forecasts)
 
 
 def notify_queue():
+    if paused and busy and "frozen" not in run:
+        if not any("running" in jobs.values() for jobs in progress.values()):
+            run["frozen"] = time.monotonic()
+    elif not paused and "frozen" in run:
+        run["idle"] = run.get("idle", 0) + time.monotonic() - run.pop("frozen")
+    queue_changed.notify_all()
     # Called under lock. Coalesce pending notifications for slow clients.
     for writer in listeners:
         try:

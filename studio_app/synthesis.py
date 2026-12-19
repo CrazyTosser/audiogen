@@ -19,6 +19,14 @@ def live(key, i, token):
     return runtime.batches[key]["tokens"].get(i) == token and runtime.progress[key][i] in ("queued", "running")
 
 
+def wait_ready(key, indices, token):
+    # Recheck after acquiring the device: a pause can arrive while waiting for it.
+    with runtime.queue_changed:
+        while runtime.paused and any(live(key, i, token) for i in indices):
+            runtime.queue_changed.wait()
+        return any(live(key, i, token) for i in indices)
+
+
 def take_plan(profile, count, mixed):
     profiles = [profile]
     if mixed:
@@ -41,9 +49,12 @@ def generate(folder, voice, i, row):
     path = recording(folder, i, row)
     temp = folder / f".job-{token}-{i+1}.wav"
     log.debug("worker.wait id=%s run=%d fragment=%d", key, token, i+1)
+    if not wait_ready(key, [i], token):
+        return
     pool = runtime.acquire(row.get('_engine', 'sdpa-b2'))
     try:
         with runtime.lock:
+            wait_ready(key, [i], token)
             if not live(key, i, token):
                 return
             runtime.progress[key][i] = "running"
@@ -171,9 +182,12 @@ def static_groups(state, groups):
 def run_pair(folder, state, indices):
     key, token = folder.name, state["version"]
     rows = state["rows"]
+    if not wait_ready(key, indices, token):
+        return
     pool = runtime.acquire("sdpa-b2")
     try:
         with runtime.lock:
+            wait_ready(key, indices, token)
             active = [i for i in indices if live(key, i, token)]
             if not active:
                 return
@@ -265,9 +279,12 @@ def continuous_take(folder, state, indices):
     rows = state["rows"]
     voice = rows[indices[0]].get("speaker") or state["voice"]
     texts = [rows[i].get("spoken", rows[i]["text"]) for i in indices]
+    if not wait_ready(key, indices, token):
+        return
     pool = runtime.acquire(state.get('_engine', 'sdpa-b2'))
     try:
         with runtime.lock:
+            wait_ready(key, indices, token)
             if not all(live(key, i, token) for i in indices):
                 return
             runtime.progress[key].update(dict.fromkeys(indices, "running"))

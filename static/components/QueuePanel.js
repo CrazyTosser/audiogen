@@ -17,6 +17,11 @@ export default {
       </button>
       <b>AudioGen</b>
       <span id="runtime" :title="runtimeTitle">{{runtime}}</span>
+      <button id="pauseQueue" :class="{paused}" :disabled="paused===null || changing || model.disconnected"
+              title="Общая пауза сохраняется после перезапуска. Активные задания завершатся."
+              @click="togglePause">
+        {{paused ? '▶ Возобновить очередь' : 'Ⅱ Пауза очереди'}}
+      </button>
       <details
         id="queue"
         ref="queue"
@@ -29,6 +34,9 @@ export default {
         </summary>
         <div id="panel">
           <div id="summary" role="status">{{summary}}</div>
+          <div v-if="paused" class="forecast" role="status">
+            Очередь на паузе. Активные задания завершатся, новые будут ждать.
+          </div>
           <div v-for="item in forecasts" :key="item.book" class="forecast">
             {{item.book}} · {{item.finish}}
           </div>
@@ -183,15 +191,35 @@ export default {
     useEvent(document, 'keydown', (e) => {
       if (e.key === 'Escape') model.queueOpen = false
     })
+    const paused = ref(null)
+    const changing = ref(false)
+    let request = 0
+    async function togglePause() {
+      changing.value = true
+      request++
+      try {
+        const result = await api('queue-pause', { paused: !paused.value })
+        paused.value = result.paused
+        if (result.paused) forecasts.value = []
+      } catch (e) {
+        status(e.message, true)
+      } finally {
+        changing.value = false
+        updateRuntime()
+      }
+    }
     let runtimeTimer
     function updateRuntime() {
       if (runtimeTimer) return
       runtimeTimer = setTimeout(async () => {
         runtimeTimer = null
         try {
+          const id = ++request
           const info = await api('runtime')
+          if (id !== request || changing.value) return
+          paused.value = !!info.paused
           const stats = info.workers.sort((a, b) => a.gpu - b.gpu)
-          forecasts.value = (info.forecasts || []).map(({ book, seconds }) => ({
+          forecasts.value = paused.value ? [] : (info.forecasts || []).map(({ book, seconds }) => ({
             book,
             finish: seconds == null ? 'Уточняем прогноз' :
               'Финиш ≈ ' + new Date(Date.now() + seconds * 1000).toLocaleString('ru-RU', {
@@ -203,7 +231,7 @@ export default {
             info.engine +
             (info.chapters ? ' · Глав в работе ' + info.chapters : ' · Очередь пуста') +
             (info.totalRtf != null ? ' · Общий RTF ' + info.totalRtf.toFixed(2) : '') +
-            (current ? ' · ' + (current.book === model.book ? '' : current.book + ' · ') + current.finish
+            (paused.value ? ' · На паузе' : current ? ' · ' + (current.book === model.book ? '' : current.book + ' · ') + current.finish
               : info.chapters ? ' · Собираем данные' : '')
           runtimeTitle.value = [
             'Старт сервера ' + new Date(info.started * 1000).toLocaleString(),
@@ -235,6 +263,7 @@ export default {
       )
       socket = ws
       ws.onmessage = (e) => {
+        model.disconnected = false
         updateRuntime()
         model.batches = JSON.parse(e.data)
 
@@ -267,6 +296,6 @@ export default {
         socket.close()
       }
     })
-    return { model, queue, forecasts, runtime, runtimeTitle, jump, cancelJob, summary, items }
+    return { model, queue, paused, changing, togglePause, forecasts, runtime, runtimeTitle, jump, cancelJob, summary, items }
   },
 }

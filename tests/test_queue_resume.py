@@ -1,10 +1,13 @@
 import tempfile
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 import wave
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from studio_app import api, projects, queue_manager, runtime, settings, synthesis
+from studio_app import api, projects, queue_manager, queue_store, runtime, settings, synthesis
 
 
 def wav(path):
@@ -18,6 +21,7 @@ class Resume(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.enterContext(patch.object(runtime, "paused", False))
         self.enterContext(patch.object(settings, "OUT", self.root))
         self.enterContext(patch.object(settings, "WINDOWS", True))
         self.executor = self.enterContext(patch.object(runtime, "background", Mock()))
@@ -26,7 +30,7 @@ class Resume(unittest.TestCase):
         self.state = projects.open_chapter(dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1))
         self.key = self.state["id"]
         self.folder = self.root / self.key
-        self.queue = self.folder / "queue.json"
+
 
     def restart(self):
         for name in ("batches", "pending_runs", "errors", "progress", "run", "busy"):
@@ -39,9 +43,69 @@ class Resume(unittest.TestCase):
             fn, *args = call.args
             fn(*args)
 
+    def test_pause_resume_after_restart(self):
+        api.dispatch("queue-pause", {"paused": True})
+        current = api.dispatch("enqueue", self.state)
+        runtime.paused = False
+        self.assertEqual(self.restart(), 1)
+        self.assertTrue(api.dispatch("runtime", {})["paused"])
+        waiting = threading.Event()
+        original = synthesis.wait_ready
+
+        def observe(*args):
+            waiting.set()
+            return original(*args)
+
+        with patch.object(synthesis, "wait_ready", observe), patch.object(
+                synthesis, "render", side_effect=lambda text, path, *args: wav(path)) as render, \
+                ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.run_restored)
+            try:
+                self.assertTrue(waiting.wait(3))
+                self.assertEqual(runtime.progress[self.key], {0: "queued", 1: "queued"})
+                api.dispatch("cancel", dict(current, index=1))
+                render.assert_not_called()
+            finally:
+                api.dispatch("queue-pause", {"paused": False})
+            future.result(timeout=3)
+            render.assert_called_once()
+        runtime.paused = True
+        self.assertEqual(self.restart(), 0)
+        self.assertFalse(runtime.paused)
+
+    def test_pause_while_waiting_for_device(self):
+        acquired = threading.Event()
+        def acquire(engine):
+            api.dispatch("queue-pause", {"paused": True})
+            acquired.set()
+            return None
+        current = api.dispatch("enqueue", dict(self.state, index=0))
+        with patch.object(runtime, "acquire", acquire), patch.object(synthesis, "render") as render, \
+                ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.run_restored)
+            try:
+                self.assertTrue(acquired.wait(3))
+                api.dispatch("cancel", current)
+                future.result(timeout=3)
+                render.assert_not_called()
+            finally:
+                runtime.set_paused(False)
+
+    def test_pause_clock(self):
+        with patch.object(runtime.time, "monotonic", return_value=100) as clock:
+            runtime.begin_run()
+            runtime.busy.add("chapter")
+            clock.return_value = 110
+            runtime.set_paused(True)
+            clock.return_value = 200
+            self.assertEqual(runtime.active_time(), 110)
+            runtime.set_paused(False)
+            clock.return_value = 205
+            self.assertEqual(runtime.active_time(), 115)
+
     def test_partial_chapter(self):
         api.dispatch("enqueue", self.state)
-        self.assertTrue(self.queue.exists())
+        self.assertIn(self.folder, queue_store.folders(self.root))
         # Power loss after the first atomic WAV rename, before checkpointing.
         first = projects.recording(self.folder, 0, self.state["rows"][0])
         wav(first)
@@ -52,7 +116,7 @@ class Resume(unittest.TestCase):
             self.run_restored()
         self.assertEqual(render.call_count, 1)
         self.assertTrue((self.folder / "chapter.wav").exists())
-        self.assertFalse(self.queue.exists())
+        self.assertNotIn(self.folder, queue_store.folders(self.root))
         self.assertEqual(self.restart(), 0)
 
     def test_rerecord_and_mixed_takes(self):
@@ -71,7 +135,7 @@ class Resume(unittest.TestCase):
         self.assertEqual(runtime.progress[self.key], {0: "queued"})
         api.dispatch("cancel", current)
         self.assertEqual(self.restart(), 0)
-        self.assertFalse(self.queue.exists())
+        self.assertNotIn(self.folder, queue_store.folders(self.root))
 
     def test_group_and_assembly(self):
         api.dispatch("enqueue", dict(self.state, group=[0, 1]))
@@ -83,6 +147,32 @@ class Resume(unittest.TestCase):
         self.assertEqual(self.executor.submit.call_args.args[3], [])
         self.run_restored()
         self.assertTrue((self.folder / "chapter.wav").exists())
+
+    def test_legacy_import(self):
+        current = api.dispatch("enqueue", dict(self.state, index=1, engine="faster"))
+        old = queue_store.load(self.folder)
+        db = self.root / "queue.sqlite"
+        db.unlink()
+        manifest = self.folder / "queue.json"
+        manifest.write_text(json.dumps(old))
+        marker = self.root / "queue.paused"
+        marker.touch()
+        self.assertEqual(self.restart(), 1)
+        self.assertTrue(runtime.paused)
+        self.assertEqual(queue_store.load(self.folder), old)
+        self.assertFalse(manifest.exists())
+        self.assertFalse(marker.exists())
+        api.dispatch("cancel", current)
+        runtime.set_paused(False)
+        self.assertEqual(self.restart(), 0)
+        self.assertFalse(runtime.paused)
+
+    def test_checkpoint_rollback(self):
+        api.dispatch("enqueue", dict(self.state, index=1))
+        previous = queue_store.load(self.folder)
+        with self.assertRaises(OSError):
+            queue_store.save(self.folder, dict(skip=True, jobs=previous["jobs"] * 2))
+        self.assertEqual(queue_store.load(self.folder), previous)
 
     def test_write_failure(self):
         with patch.object(queue_manager.journal, "write", side_effect=OSError("disk full")):

@@ -1,9 +1,8 @@
 """Durable chapter jobs. All mutations run under runtime.lock."""
-import json
-import os
 import time
 
 from .projects import recording
+from .queue_store import load, save as write
 
 
 def stamp(path):
@@ -17,15 +16,6 @@ def stamp(path):
 def target(folder, state, i, takes):
     path = recording(folder, i, state["rows"][i])
     return path.with_suffix(".takes.json") if takes > 1 else path
-
-
-def write(folder, journal):
-    tmp = folder / "queue.json.tmp"
-    with tmp.open("w", encoding="utf8") as file:
-        json.dump(journal, file, separators=(",", ":"))
-        file.flush()
-        os.fsync(file.fileno())
-    tmp.replace(folder / "queue.json")
 
 
 def append(folder, state, groups, strict, previous):
@@ -65,7 +55,7 @@ def checkpoint(folder, batch, progress):
 
 
 def read(folder, state):
-    journal = json.loads((folder / "queue.json").read_text(encoding="utf8"))
+    journal = load(folder)
     restored = []
     for job in journal["jobs"]:
         if job["token"] > state["version"]:

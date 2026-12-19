@@ -25,6 +25,15 @@
   background: #e2f1e4;
   color: #153e36;
 }
+#pauseQueue {
+  background: transparent;
+  border: 1px solid #ffffff60;
+  color: white;
+}
+#pauseQueue.paused {
+  color: #153e36;
+  background: #f9dc91;
+}
 #queue {
   margin-left: auto;
   position: relative;
