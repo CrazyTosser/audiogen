@@ -23,7 +23,7 @@ export default {
     <div class="line" v-if="!['Irina','Pavel'].includes(model.voice)">
       <label>Движок
         <select id="engine" v-model="model.engine">
-          <option value="sdpa-b2">SDPA ×2 · непрерывно</option>
+          <option value="sdpa-b2">SDPA ×2 · по длине</option>
           <option value="faster">Faster</option>
         </select>
       </label>

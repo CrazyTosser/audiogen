@@ -1,37 +1,90 @@
 import tempfile
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
+import wave
 from unittest.mock import patch
 
 import numpy as np
 
 import neural
 from studio_app import api, projects, settings, synthesis
-from studio_app.gpu import FrameBatch
+from studio_app import runtime
 
 
 class Takes(unittest.TestCase):
-    def test_refill(self):
-        sizes = []
+    def test_static_pairs(self):
+        rows = [dict(text="слово " * n) for n in (30, 2, 29, 3, 10)]
+        groups = [[i] for i in range(len(rows))]
+        state = dict(rows=rows, _engine="sdpa-b2")
+        with patch.object(settings, "WINDOWS", False):
+            paired = synthesis.static_groups(state, groups)
+            self.assertEqual([sorted(g) for g in paired], [[0, 2], [1, 3], [4]])
+            self.assertIsInstance(paired[0], tuple)
+            self.assertEqual(synthesis.static_groups(state, [[0, 1]]), [[0, 1]])
+            self.assertEqual(synthesis.static_groups(dict(state, _engine="faster"), groups), groups)
 
-        def predict(inputs_embeds):
-            sizes.append(len(inputs_embeds))
-            return SimpleNamespace(sequences=inputs_embeds + 1)
+    def test_static_chapter(self):
+        def submit(fn, jobs, profile):
+            self.assertIs(fn, neural.synthesize_pair)
+            for _, path, _ in jobs:
+                with wave.open(str(path), "wb") as w:
+                    w.setparams((1, 2, 100, 0, "NONE", "NONE"))
+                    w.writeframes(bytes(200))
+            from concurrent.futures import Future
+            future = Future()
+            future.set_result(dict(errors=[None, None], audio=2, gpu=0))
+            return future
 
-        frames = FrameBatch(predict, lambda rows, dim: np.concatenate(rows, axis=dim), wait=2)
-        frames.active = 2
+        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), \
+                patch.object(settings, "WINDOWS", False), patch.object(runtime, "acquire") as acquire, \
+                patch.object(runtime, "release"), patch.object(runtime, "worker_stats", {}):
+            args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
+            current = projects.open_chapter(args)
+            current["rows"][0]["text"] = current["rows"][1]["text"]
+            current = api.dispatch("save", current)
+            acquire.return_value.submit.side_effect = submit
+            result = api.dispatch("generate", current)
+            self.assertTrue(result["compiled"])
+            self.assertEqual(acquire.return_value.submit.call_count, 1)
+            self.assertEqual(runtime.run["audio"], 2)
 
-        def stream(values):
-            return [frames(inputs_embeds=np.array([[n]])).sequences.item() for n in values]
+    def test_pair_retries(self):
+        from unittest.mock import MagicMock
+        torch = MagicMock()
+        torch.cuda.OutOfMemoryError = MemoryError
+        sf = MagicMock()
+        sf.write.side_effect = lambda dest, *args, **kw: dest.write_bytes(b"wav")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("sys.modules", {
+                "torch": torch, "soundfile": sf}), patch.object(neural, "gpu_index", 0, create=True):
+            jobs = [("Сегодня было тихо.", Path(tmp)/"0.wav", "Ryan"),
+                    ("На улице темнело.", Path(tmp)/"1.wav", "Vivian")]
+            call = MagicMock()
+            good = np.ones(100)
+            call.side_effect = [([good, np.ones(65000)], 100), ([good], 100)]
+            stats = neural.synthesize_pair(jobs, "stable", generate=call)
+            self.assertEqual(call.call_args_list[0].kwargs["speaker"], ["Ryan", "Vivian"])
+            self.assertEqual(call.call_args_list[1].kwargs["text"], jobs[1][0])
+            self.assertEqual(stats["audio"], 2)
+            call.side_effect = [MemoryError(), ([good], 100), ([good], 100)]
+            stats = neural.synthesize_pair(jobs, "stable", generate=call)
+            self.assertEqual(stats["errors"], [None, None])
+            torch.cuda.empty_cache.assert_called_once()
 
-        with ThreadPoolExecutor(2) as pool:
-            long = pool.submit(stream, [10, 11, 12])
-            self.assertEqual(pool.submit(stream, [1]).result(), [2])
-            self.assertEqual(pool.submit(stream, [5, 6]).result(), [6, 7])
-            self.assertEqual(long.result(), [11, 12, 13])
-        self.assertEqual(sizes, [2, 2, 2])
+    def test_wall_rtf(self):
+        batch = dict(book="book", units={0: 10, 1: 20, 2: 40})
+        with patch.object(runtime, "run", {}), patch.object(runtime, "batches", {"k": batch}), \
+                patch.object(runtime, "progress", {"k": {0:"done", 1:"queued", 2:"cancelled"}}), \
+                patch.object(runtime.time, "monotonic", side_effect=[100, 110, 112]), \
+                tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"take.wav"
+            with wave.open(str(path), "wb") as w:
+                w.setparams((1, 2, 100, 0, "NONE", "NONE"))
+                w.writeframes(bytes(1000))
+            runtime.begin_run()
+            runtime.completed("k", 0, [path, path])
+            stats = runtime.metrics()
+            self.assertEqual(stats["totalRtf"], 1)
+            self.assertEqual(stats["forecasts"], [dict(book="book", seconds=18)])
 
     def test_profiles(self):
         self.assertEqual(api.options({})["engine"], "sdpa-b2")

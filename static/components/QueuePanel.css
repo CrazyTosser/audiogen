@@ -30,6 +30,12 @@
   position: relative;
   z-index: 5;
 }
+.forecast {
+  padding: 6px 12px;
+  color: #17604d;
+  background: #e2f1e4;
+  overflow-wrap: anywhere;
+}
 #queue summary {
   cursor: pointer;
   list-style: none;

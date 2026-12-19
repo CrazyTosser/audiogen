@@ -29,6 +29,9 @@ export default {
         </summary>
         <div id="panel">
           <div id="summary" role="status">{{summary}}</div>
+          <div v-for="item in forecasts" :key="item.book" class="forecast">
+            {{item.book}} · {{item.finish}}
+          </div>
           <div id="jobs">
             <template v-if="model.queueOpen">
               <template v-for="(batch,id) in model.batches" :key="id">
@@ -56,6 +59,7 @@ export default {
   setup({ draw, save }) {
     const queue = ref(null),
       runtime = ref('Студия озвучки'),
+      forecasts = ref([]),
       runtimeTitle = ref('')
 
     function displayJobs(jobs) {
@@ -187,19 +191,27 @@ export default {
         try {
           const info = await api('runtime')
           const stats = info.workers.sort((a, b) => a.gpu - b.gpu)
+          forecasts.value = (info.forecasts || []).map(({ book, seconds }) => ({
+            book,
+            finish: seconds == null ? 'Уточняем прогноз' :
+              'Финиш ≈ ' + new Date(Date.now() + seconds * 1000).toLocaleString('ru-RU', {
+                day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'
+              }),
+          }))
+          const current = forecasts.value.find((item) => item.book === model.book) || forecasts.value[0]
           runtime.value =
             info.engine +
             (info.chapters ? ' · Глав в работе ' + info.chapters : ' · Очередь пуста') +
-            (stats.length
-              ? ' · Последний RTF: ' + stats.map((w) => 'GPU ' + w.gpu + ' — ' + w.rtf).join(' / ')
-              : '')
+            (info.totalRtf != null ? ' · Общий RTF ' + info.totalRtf.toFixed(2) : '') +
+            (current ? ' · ' + (current.book === model.book ? '' : current.book + ' · ') + current.finish
+              : info.chapters ? ' · Собираем данные' : '')
           runtimeTitle.value = [
             'Старт сервера ' + new Date(info.started * 1000).toLocaleString(),
             ...stats.map(
               (w) =>
                 'GPU ' +
                 w.gpu +
-                ' · PID ' +
+                ' · RTF ' + w.rtf + ' · PID ' +
                 w.pid +
                 ' · ' +
                 w.peak +
@@ -241,8 +253,12 @@ export default {
         if (!busy) syncChapter()
       },
     )
+    const refresh = setInterval(() => {
+      if (model.batches && Object.keys(model.batches).length) updateRuntime()
+    }, 15000)
     onMounted(connect)
     onUnmounted(() => {
+      clearInterval(refresh)
       clearTimeout(runtimeTimer)
       clearTimeout(retry)
       if (socket) {
@@ -251,6 +267,6 @@ export default {
         socket.close()
       }
     })
-    return { model, queue, runtime, runtimeTitle, jump, cancelJob, summary, items }
+    return { model, queue, forecasts, runtime, runtimeTitle, jump, cancelJob, summary, items }
   },
 }

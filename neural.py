@@ -45,8 +45,23 @@ PROFILES = {
 }
 
 
+def check_weights():
+    required = ("config.json", "generation_config.json", "speech_tokenizer/config.json")
+    missing = [name for name in required if not (WEIGHTS / name).is_file()]
+    for folder in (WEIGHTS, WEIGHTS / "speech_tokenizer"):
+        if not any(p.is_file() and p.stat().st_size for pattern in ("*.safetensors", "*.bin")
+                   for p in folder.glob(pattern)):
+            missing.append(str(folder / "*.safetensors"))
+    if missing:
+        raise FileNotFoundError(
+            f"Модель Qwen недоступна в {WEIGHTS}. Не найдены файлы: {', '.join(missing)}. "
+            "Проверьте подключение /models в Docker Compose. AUDIOGEN_MODELS_DIR должен "
+            "указывать на папку, содержащую qwen. Если весов нет, выполните docker compose run --rm download.")
+
+
 def initialize(index, attention=None):
     global model, gpu_index
+    check_weights()
     gpu_index = index
     import torch
     from qwen_tts import Qwen3TTSModel
@@ -60,7 +75,7 @@ def initialize(index, attention=None):
     log.debug("model.load gpu=%s device=%s", index, torch.cuda.get_device_name(index))
     model = Qwen3TTSModel.from_pretrained(
         str(WEIGHTS), device_map=f"cuda:{index}", dtype=torch.bfloat16,
-        attn_implementation=attention)
+        attn_implementation=attention, local_files_only=True)
     core = model.model
     core.eval()
     for name, module in (("generator", core), ("codec", core.speech_tokenizer.model)):
@@ -114,12 +129,8 @@ def speech_limits(text, syllables):
     return seconds, int((seconds + 1) * 12.5) + 1
 
 
-def render_qwen(text, speaker, job="", *, generate=None, first_take=None, guard=False, profile=None, temperature=None):
-    import numpy as np
-    if generate is None:
-        generate = model.generate_custom_voice
+def generation_options(text, profile, temperature, guard):
     text, style, syllables, short = prepare_take(text)
-    target = .20 + .24 * syllables
     limit, tokens = speech_limits(text, syllables)
     options = dict(SAMPLING)
     if profile:
@@ -128,6 +139,15 @@ def render_qwen(text, speaker, job="", *, generate=None, first_take=None, guard=
         style += " " + instruction
     if guard:
         options["max_new_tokens"] = tokens
+    return text, style, syllables, short, limit, options
+
+
+def render_qwen(text, speaker, job="", *, generate=None, first_take=None, guard=False, profile=None, temperature=None):
+    import numpy as np
+    if generate is None:
+        generate = model.generate_custom_voice
+    text, style, syllables, short, limit, options = generation_options(text, profile, temperature, guard)
+    target = .20 + .24 * syllables
     attempts = 3 if short or guard else 1
     best = None
     for attempt in range(attempts):
@@ -143,7 +163,7 @@ def render_qwen(text, speaker, job="", *, generate=None, first_take=None, guard=
             continue
         if guard and samples.size / rate > limit:
             log.warning("tts.too_long job=%s attempt=%d/%d seconds=%.2f limit=%.2f tokens=%d",
-                        job, attempt+1, attempts, samples.size / rate, limit, tokens)
+                        job, attempt+1, attempts, samples.size / rate, limit, options["max_new_tokens"])
             continue
         if not short:
             return samples, rate
@@ -174,15 +194,55 @@ def render_qwen(text, speaker, job="", *, generate=None, first_take=None, guard=
     return best[1], best[2]
 
 
-def synthesize(text, path, speaker, profile=None, temperature=None, *, generate=None):
+def synthesize_pair(jobs, profile, *, generate):
+    import torch
+    start = time.monotonic()
+    torch.cuda.reset_peak_memory_stats(gpu_index)
+    prompts = [generation_options(text, profile, None, True) for text, _, _ in jobs]
+    options = prompts[0][-1].copy()
+    options["max_new_tokens"] = max(p[-1]["max_new_tokens"] for p in prompts)
+    first = [None, None]
+    with torch.inference_mode():
+        try:
+            waves, rate = generate(text=[p[0] for p in prompts], language=["Russian"] * 2,
+                                   speaker=[j[2] for j in jobs], instruct=[p[1] for p in prompts],
+                                   **options)
+            if len(waves) != 2:
+                raise ValueError("Incomplete SDPA batch")
+            first = [(samples, rate) for samples in waves]
+        except torch.cuda.OutOfMemoryError:
+            log.warning("sdpa.oom gpu=%d retry=single", gpu_index)
+        if first[0] is None:
+            torch.cuda.empty_cache()
+        audio, errors = [], []
+        for args, take in zip(jobs, first):
+            try:
+                result = synthesize(*args, profile, generate=generate, first_take=take, batch_start=start)
+                audio.append(result["audio"])
+                errors.append(None)
+            except Exception as exc:
+                log.exception("sdpa.item_failed path=%s", args[1])
+                errors.append(str(exc) or type(exc).__name__)
+    elapsed = time.monotonic() - start
+    total = sum(audio)
+    log.info("sdpa.saved gpu=%d audio=%.2f elapsed=%.2f", gpu_index, total, elapsed)
+    return dict(gpu=gpu_index, pid=os.getpid(), audio=round(total, 2), elapsed=round(elapsed, 2),
+                peak=round(torch.cuda.max_memory_allocated(gpu_index)/2**20),
+                rtf=round(elapsed/total, 3) if total else None, errors=errors)
+
+
+def synthesize(text, path, speaker, profile=None, temperature=None, *, generate=None, first_take=None, batch_start=None):
     import soundfile as sf
     start = time.monotonic()
     log.debug("tts.start path=%s voice=%s chars=%d", path, speaker, len(text))
     import torch
-    torch.cuda.reset_peak_memory_stats(gpu_index)
+    if batch_start is None:
+        torch.cuda.reset_peak_memory_stats(gpu_index)
+    else:
+        start = batch_start
     with torch.inference_mode():
         samples, rate = render_qwen(text, speaker, path.name, guard=True, generate=generate,
-                                    profile=profile, temperature=temperature)
+                                    profile=profile, temperature=temperature, first_take=first_take)
     temp = path.with_suffix(".tmp.wav")
     sf.write(temp, samples, rate, subtype="PCM_16")
     temp.replace(path)

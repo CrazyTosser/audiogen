@@ -83,6 +83,7 @@ def generate(folder, voice, i, row):
                     draft.replace(manifest)
                     for name in old:
                         (folder / name).unlink(missing_ok=True)
+                    runtime.completed(key, i, [folder / name for name in names])
                     runtime.batches[key]["audio"][i] = path.name if path.exists() else None
                     runtime.batches[key].setdefault("takes", {})[i] = names
                     runtime.batches[key].setdefault("takeInfo", {})[i] = info
@@ -93,6 +94,7 @@ def generate(folder, voice, i, row):
                 (folder / "chapter.wav").unlink(missing_ok=True)
                 clear_audio(folder, row.get("slot", i), keep=path)
                 runtime.progress[key][i] = "done"
+                runtime.completed(key, i, [path])
             else:
                 log.debug("job.discard id=%s fragment=%d", key, i+1)
     finally:
@@ -143,8 +145,79 @@ def take_groups(state, selected):
     return groups
 
 
+def work_units(text):
+    # Approximate reading time, including non-Russian names and pauses.
+    return neural.speech_limits(text, neural.prepare_take(text)[2])[0]
+
+
+def static_groups(state, groups):
+    if settings.WINDOWS or state.get("_engine") != "sdpa-b2" or state.get("_takes", 1) != 1:
+        return groups
+    rows = state["rows"]
+    singles = [g[0] for g in groups if len(g) == 1]
+    units = {i: work_units(rows[i].get("spoken", rows[i]["text"])) for i in singles}
+    ordered = sorted(singles, key=units.get)
+    paired = [g for g in groups if len(g) > 1]
+    while ordered:
+        i = ordered.pop()
+        if ordered and units[i] <= 1.5 * units[ordered[-1]]:
+            paired.append((i, ordered.pop()))
+        else:
+            paired.append([i])
+    # Tuples are independent jobs. Lists remain continuous narration groups.
+    return sorted(paired, key=min)
+
+
+def run_pair(folder, state, indices):
+    key, token = folder.name, state["version"]
+    rows = state["rows"]
+    pool = runtime.acquire("sdpa-b2")
+    try:
+        with runtime.lock:
+            active = [i for i in indices if live(key, i, token)]
+            if not active:
+                return
+            runtime.progress[key].update(dict.fromkeys(active, "running"))
+            notify_queue()
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            jobs = [(rows[i].get("spoken", rows[i]["text"]), Path(tmp) / f"{i+1}.wav",
+                     rows[i].get("speaker") or state["voice"]) for i in active]
+            log.info("sdpa.batch id=%s size=%d fragments=%s chars=%s", key, len(active),
+                     [i+1 for i in active], [len(j[0]) for j in jobs])
+            if len(active) == 2:
+                stats = pool.submit(neural.synthesize_pair, jobs, state["_profile"]).result()
+                errors = stats.pop("errors")
+                with runtime.lock:
+                    if stats["audio"]:
+                        runtime.worker_stats[stats["gpu"]] = dict(stats, completed=time.time())
+            else:
+                gpu_synthesis(pool, *jobs[0], state["_profile"])
+                errors = [None]
+            failures = []
+            for i, (_, src, _), error in zip(active, jobs, errors):
+                with runtime.lock:
+                    if not live(key, i, token):
+                        continue
+                    if error:
+                        failures.append(error)
+                        continue
+                    dest = recording(folder, i, rows[i])
+                    src.replace(dest)
+                    clear_audio(folder, rows[i].get("slot", i), keep=dest)
+                    (folder / "chapter.wav").unlink(missing_ok=True)
+                    runtime.progress[key][i] = "done"
+                    runtime.completed(key, i, [dest])
+                    notify_queue()
+            if failures:
+                raise RuntimeError("; ".join(failures))
+    finally:
+        runtime.release(pool)
+
+
 def run_take(folder, state, indices, strict):
     try:
+        if isinstance(indices, tuple):
+            return run_pair(folder, state, indices)
         synthesize_group(folder, state, indices, strict)
     except Exception as exc:
         key = folder.name
@@ -229,6 +302,7 @@ def continuous_take(folder, state, indices):
                 for i, dest in zip(indices, files):
                     clear_audio(folder, rows[i].get("slot", i), keep=dest)
                     runtime.progress[key][i] = "done"
+                    runtime.completed(key, i, [dest])
                 (folder / "chapter.wav").unlink(missing_ok=True)
                 notify_queue()
     except SplitError:
