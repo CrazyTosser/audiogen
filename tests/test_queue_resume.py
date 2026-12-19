@@ -1,0 +1,92 @@
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from studio_app import api, projects, queue_manager, runtime, settings, synthesis
+
+
+def wav(path):
+    with wave.open(str(path), "wb") as stream:
+        stream.setparams((1, 2, 24000, 0, "NONE", "NONE"))
+        stream.writeframes(bytes(4800))
+
+
+class Resume(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.enterContext(patch.object(settings, "OUT", self.root))
+        self.enterContext(patch.object(settings, "WINDOWS", True))
+        self.executor = self.enterContext(patch.object(runtime, "background", Mock()))
+        for name in ("batches", "pending_runs", "errors", "progress", "run", "busy"):
+            self.enterContext(patch.object(runtime, name, set() if name == "busy" else {}))
+        self.state = projects.open_chapter(dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1))
+        self.key = self.state["id"]
+        self.folder = self.root / self.key
+        self.queue = self.folder / "queue.json"
+
+    def restart(self):
+        for name in ("batches", "pending_runs", "errors", "progress", "run", "busy"):
+            getattr(runtime, name).clear()
+        self.executor.reset_mock()
+        return queue_manager.restore_queue()
+
+    def run_restored(self):
+        for call in self.executor.submit.call_args_list:
+            fn, *args = call.args
+            fn(*args)
+
+    def test_partial_chapter(self):
+        api.dispatch("enqueue", self.state)
+        self.assertTrue(self.queue.exists())
+        # Power loss after the first atomic WAV rename, before checkpointing.
+        first = projects.recording(self.folder, 0, self.state["rows"][0])
+        wav(first)
+        self.assertEqual(self.restart(), 1)
+        self.assertEqual(runtime.progress[self.key], {1: "queued"})
+        self.assertEqual(queue_manager.restore_queue(), 0)
+        with patch.object(synthesis, "render", side_effect=lambda text, path, *args: wav(path)) as render:
+            self.run_restored()
+        self.assertEqual(render.call_count, 1)
+        self.assertTrue((self.folder / "chapter.wav").exists())
+        self.assertFalse(self.queue.exists())
+        self.assertEqual(self.restart(), 0)
+
+    def test_rerecord_and_mixed_takes(self):
+        first = projects.recording(self.folder, 0, self.state["rows"][0])
+        wav(first)
+        current = api.dispatch("enqueue", dict(self.state, index=0, engine="faster", profile="stable"))
+        current = api.dispatch("enqueue", dict(current, index=1, takes=4, mixed=True))
+        current = api.dispatch("checkpoint", current)
+        self.assertEqual(self.restart(), 2)
+        a, b = [call.args[2] for call in self.executor.submit.call_args_list]
+        self.assertEqual((a["_engine"], a["_profile"]), ("faster", "stable"))
+        self.assertEqual((b["_takes"], b["_mixed"]), (4, True))
+        self.assertEqual(runtime.batches[self.key]["version"], current["version"])
+        api.dispatch("cancel", dict(current, index=1))
+        self.assertEqual(self.restart(), 1)
+        self.assertEqual(runtime.progress[self.key], {0: "queued"})
+        api.dispatch("cancel", current)
+        self.assertEqual(self.restart(), 0)
+        self.assertFalse(self.queue.exists())
+
+    def test_group_and_assembly(self):
+        api.dispatch("enqueue", dict(self.state, group=[0, 1]))
+        wav(projects.recording(self.folder, 0, self.state["rows"][0]))
+        self.assertEqual(self.restart(), 1)
+        self.assertEqual(self.executor.submit.call_args.args[3:], ([[0, 1]], True))
+        wav(projects.recording(self.folder, 1, self.state["rows"][1]))
+        self.assertEqual(self.restart(), 1)
+        self.assertEqual(self.executor.submit.call_args.args[3], [])
+        self.run_restored()
+        self.assertTrue((self.folder / "chapter.wav").exists())
+
+    def test_write_failure(self):
+        with patch.object(queue_manager.journal, "write", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                api.dispatch("enqueue", self.state)
+        self.assertFalse(runtime.busy)
+        self.executor.submit.assert_not_called()

@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 import neural
-from . import runtime
+from . import runtime, journal
 from . import settings
 from .projects import clear_audio, recording
 from .runtime import notify_queue
@@ -233,6 +233,13 @@ def run_take(folder, state, indices, strict):
                 runtime.errors[key] = next(iter(failures.values()))
             notify_queue()
         raise
+    finally:
+        with runtime.lock:
+            key = folder.name
+            try:
+                journal.checkpoint(folder, runtime.batches[key], runtime.progress[key])
+            except OSError:
+                log.exception("queue.checkpoint.failed id=%s", key)
 
 
 def synthesize_group(folder, state, indices, strict):
