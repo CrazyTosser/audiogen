@@ -1,4 +1,5 @@
 import threading
+import wave
 import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
@@ -36,6 +37,56 @@ background = ThreadPoolExecutor(4, thread_name_prefix="chapter")
 
 batches = {}
 listeners = set()
+
+
+# Updated under lock. A run spans all chapters until the queue drains.
+run = {}
+
+
+def begin_run():
+    run.clear()
+    run.update(start=time.monotonic(), audio=0.0, units=0.0, count=0)
+
+
+def end_run():
+    run["end"] = time.monotonic()
+
+
+def completed(key, index, paths):
+    try:
+        seconds = 0.0
+        for path in paths:
+            with wave.open(str(path), "rb") as wav:
+                seconds += wav.getnframes() / wav.getframerate()
+    except (OSError, EOFError, wave.Error, ZeroDivisionError):
+        return
+    if not seconds:
+        return
+    run["audio"] += seconds
+    run["units"] += batches[key]["units"][index]
+    run["count"] += 1
+    run["last"] = time.monotonic()
+
+
+def metrics():
+    if not run.get("audio"):
+        return dict(totalRtf=None, forecasts=[])
+    elapsed = run.get("end", run["last"]) - run["start"]
+    # Include other books ahead of this book in the shared queue.
+    pending = 0.0
+    by_book = {}
+    for key, batch in batches.items():
+        remaining = sum(weight for i, weight in batch["units"].items()
+                        if progress[key].get(i) in ("queued", "running"))
+        if remaining:
+            pending += remaining
+            by_book[batch["book"]] = pending
+    now = time.monotonic()
+    forecasts = []
+    for book, units in by_book.items():
+        seconds = elapsed * units / run["units"] - (now - run["last"])
+        forecasts.append(dict(book=book, seconds=round(seconds) if seconds > 0 else None))
+    return dict(totalRtf=round(elapsed / run["audio"], 3), forecasts=forecasts)
 
 
 def notify_queue():

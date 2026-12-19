@@ -8,6 +8,20 @@ import neural
 
 
 class Pipeline(unittest.TestCase):
+    def test_local_weights(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(neural, "WEIGHTS", Path(tmp) / "qwen"):
+            with self.assertRaisesRegex(FileNotFoundError, "AUDIOGEN_MODELS_DIR"):
+                neural.check_weights()
+            tokenizer = neural.WEIGHTS / "speech_tokenizer"
+            tokenizer.mkdir(parents=True)
+            for name in ("config.json", "generation_config.json", "speech_tokenizer/config.json",
+                         "model.safetensors"):
+                (neural.WEIGHTS / name).write_bytes(b"test")
+            with self.assertRaisesRegex(FileNotFoundError, "speech_tokenizer"):
+                neural.check_weights()
+            (tokenizer / "model.safetensors").write_bytes(b"test")
+            neural.check_weights()
+
     def test_guard_retries_before_writing(self):
         import numpy as np
         from unittest.mock import MagicMock

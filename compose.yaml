@@ -12,7 +12,7 @@ services:
     image: audiogen:qwen
     command: [download]
     volumes:
-      - ./models:/models
+      - "${AUDIOGEN_MODELS_DIR:-./models}:/models"
   preview:
     profiles: [tools]
     image: audiogen:qwen
@@ -20,7 +20,7 @@ services:
     environment: {HF_HUB_OFFLINE: "1"}
     entrypoint: ["python", "-u", "neural.py", "preview"]
     volumes:
-      - ./models:/models:ro
+      - "${AUDIOGEN_MODELS_DIR:-./models}:/models:ro"
       - ./books:/books:ro
       - ./demo.fb2:/demo.fb2:ro
   reader:
@@ -33,7 +33,7 @@ services:
       AUDIOGEN_ATTN: ${AUDIOGEN_ATTN:-sdpa}
       AUDIOGEN_LOG_LEVEL: ${AUDIOGEN_LOG_LEVEL:-DEBUG}
     volumes:
-      - ./models:/models:ro
+      - "${AUDIOGEN_MODELS_DIR:-./models}:/models:ro"
       - ./books:/books:ro
       - ./demo.fb2:/demo.fb2:ro
       - ./output:/output
@@ -53,7 +53,7 @@ services:
     ports: ["127.0.0.1:8765:8765"]
     environment: {DATA_DIR: "/", AUDIOGEN_ATTN: "${AUDIOGEN_ATTN:-sdpa}", AUDIOGEN_LOG_LEVEL: "${AUDIOGEN_LOG_LEVEL:-DEBUG}", HF_HUB_OFFLINE: "1", OMP_NUM_THREADS: "2"}
     volumes:
-      - ./models:/models:ro
+      - "${AUDIOGEN_MODELS_DIR:-./models}:/models:ro"
       - ./books:/books
       - ./output:/output
       - ./demo.fb2:/app/demo.fb2:ro

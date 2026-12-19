@@ -86,12 +86,25 @@ async function run() {
   }
   get('queue').open = true
   get('queue').dispatchEvent(new Event('toggle'))
+  const fetchOriginal = window.fetch
+  window.fetch = (url, opts) => url === '/runtime'
+    ? Promise.resolve(new Response(JSON.stringify({
+        engine: 'Qwen3-TTS', chapters: 1, totalRtf: 1.25, workers: [],
+        forecasts: [{book: model.book, seconds: 3600}],
+      })))
+    : fetchOriginal(url, opts)
   queueSocket.onmessage({ data: JSON.stringify({ [batch.id]: batch }) })
   await tick()
   check(
     rows()[1].querySelector('textarea').disabled && get('jobs').querySelector('.jobrow'),
     'Queue lock',
   )
+  for (let n = 0; n < 40 && !get('runtime').textContent.includes('1.25'); n++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  window.fetch = fetchOriginal
+  check(get('runtime').textContent.includes('Общий RTF 1.25'), 'Total RTF')
+  check(get('runtime').textContent.includes('Финиш') && get('panel').querySelector('.forecast'), 'Forecast')
   check(!t.disabled && t.value === 'замок', 'Draft preserved')
   model.state.active = false
   model.state.jobs = {}

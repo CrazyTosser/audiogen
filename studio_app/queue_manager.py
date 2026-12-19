@@ -4,7 +4,7 @@ import neural
 from . import runtime, settings
 from .projects import alternatives, load, recording
 from .runtime import notify_queue
-from .synthesis import live, run_take, take_groups
+from .synthesis import live, run_take, static_groups, take_groups, work_units
 from neural import log
 
 
@@ -16,10 +16,15 @@ def queue_fragments(folder, state, index, group, continuous):
     selected = group or [i for i, path in enumerate(paths)
                 if i == index or (index is None and not path.exists() and not alternatives(path))]
     runtime.progress.setdefault(key, {}).update(dict.fromkeys(selected, "queued"))
+    if not runtime.busy:
+        runtime.begin_run()
     runtime.busy.add(key)
     runtime.pending_runs[key] = runtime.pending_runs.get(key, 0) + 1
     batch = runtime.batches.setdefault(key, dict(book=state["book"], chapter=state["chapter"],
                                         voice=state["voice"], version=state["version"], texts={}, audio={}, tokens={}, speakers={}, groups=[], cancelled=False))
+    batch.setdefault("units", {}).update({
+        i: work_units(rows[i].get("spoken", rows[i]["text"])) * state.get("_takes", 1)
+        for i in selected})
     groups = [group] if group else (take_groups(state, selected) if continuous else [[i] for i in selected])
     batch["groups"].extend(g for g in groups if len(g) > 1)
     for i in selected:
@@ -66,7 +71,8 @@ def cancel(key, data):
 def process_chapter(folder, state, groups, strict):
     key = folder.name
     try:
-        with ThreadPoolExecutor(2 if settings.WINDOWS else 4) as executor:
+        groups = static_groups(state, groups)
+        with ThreadPoolExecutor(2) as executor:
             jobs = [executor.submit(run_take, folder, state, group, strict) for group in groups]
             # Task failures are recorded by run_take against the original token.
         for job in jobs:
@@ -109,6 +115,8 @@ def finish_chapter(folder):
     finally:
         with runtime.lock:
             runtime.busy.remove(key)
+            if not runtime.busy:
+                runtime.end_run()
             runtime.pending_runs.pop(key)
             runtime.progress.pop(key, None)
             runtime.batches.pop(key, None)

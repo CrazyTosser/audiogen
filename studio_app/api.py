@@ -72,7 +72,7 @@ def dispatch(action, data):
     if action == "runtime":
         with runtime.lock:
             return dict(engine="Windows Speech" if settings.WINDOWS else "Qwen3-TTS", started=runtime.started,
-                        workers=list(runtime.worker_stats.values()), chapters=len(runtime.busy))
+                        workers=list(runtime.worker_stats.values()), chapters=len(runtime.busy), **runtime.metrics())
     if action == "library":
         return dict(books=list(books()), voices=settings.VOICES)
     if action == "chapters":
