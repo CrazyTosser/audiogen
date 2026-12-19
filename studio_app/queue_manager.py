@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import neural
-from . import runtime, settings, journal
+from . import runtime, settings, journal, queue_store
 from .projects import alternatives, load, recording
 from .runtime import notify_queue
 from .synthesis import live, run_take, static_groups, take_groups, work_units
@@ -131,7 +131,7 @@ def finish_chapter(folder):
     finally:
         with runtime.lock:
             try:
-                (folder / "queue.json").unlink(missing_ok=True)
+                queue_store.remove(folder)
             except OSError:
                 log.exception("queue.cleanup.failed id=%s", key)
             runtime.busy.remove(key)
@@ -147,8 +147,8 @@ def restore_queue():
     """Register every saved run before letting the background executors start."""
     tasks = []
     with runtime.lock:
-        for path in settings.OUT.glob("*/queue.json"):
-            folder = path.parent
+        runtime.restore_pause()
+        for folder in queue_store.folders(settings.OUT):
             key = folder.name
             if key in runtime.busy:
                 continue
@@ -158,7 +158,7 @@ def restore_queue():
                 saved = journal.read(folder, state)
                 if not saved["jobs"]:
                     if saved["skip"]:
-                        path.unlink()
+                        queue_store.remove(folder)
                         continue
                     # All results were published but chapter assembly may have been interrupted.
                     jobs = [dict(order=0, options={}, token=state["version"], groups=[], strict=False)]

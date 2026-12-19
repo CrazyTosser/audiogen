@@ -69,9 +69,11 @@ def enqueue_book(data):
 def dispatch(action, data):
     if action == "enqueue-book":
         return enqueue_book(data)
+    if action == "queue-pause":
+        return runtime.set_paused(data.get("paused"))
     if action == "runtime":
         with runtime.lock:
-            return dict(engine="Windows Speech" if settings.WINDOWS else "Qwen3-TTS", started=runtime.started,
+            return dict(engine="Windows Speech" if settings.WINDOWS else "Qwen3-TTS", started=runtime.started, paused=runtime.paused,
                         workers=list(runtime.worker_stats.values()), chapters=len(runtime.busy), **runtime.metrics())
     if action == "library":
         return dict(books=list(books()), voices=settings.VOICES)

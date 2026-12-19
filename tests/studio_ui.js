@@ -102,9 +102,19 @@ async function run() {
   for (let n = 0; n < 40 && !get('runtime').textContent.includes('1.25'); n++) {
     await new Promise(resolve => setTimeout(resolve, 50))
   }
-  window.fetch = fetchOriginal
   check(get('runtime').textContent.includes('Общий RTF 1.25'), 'Total RTF')
   check(get('runtime').textContent.includes('Финиш') && get('panel').querySelector('.forecast'), 'Forecast')
+  window.fetch = fetchOriginal
+  get('pauseQueue').click()
+  for (let n = 0; n < 40 && !get('pauseQueue').classList.contains('paused'); n++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  check(get('pauseQueue').textContent.includes('Возобновить'), 'Queue paused')
+  get('pauseQueue').click()
+  for (let n = 0; n < 40 && get('pauseQueue').classList.contains('paused'); n++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  check(!get('pauseQueue').classList.contains('paused'), 'Queue resumed')
   check(!t.disabled && t.value === 'замок', 'Draft preserved')
   model.state.active = false
   model.state.jobs = {}
