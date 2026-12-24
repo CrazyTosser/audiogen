@@ -177,6 +177,26 @@ async function run() {
   document.querySelectorAll('.pick').forEach((box) => box.click())
   await tick()
   check(!get('merge').disabled && !get('listen').hidden, 'Selection')
+  const [first, second] = model.state.rows
+  first.audio = second.audio = 'test-player.wav'
+  first.takes = ['test-player.wav']
+  await tick()
+  const [main, take] = rows()[0].querySelectorAll('audio')
+  const next = rows()[1].querySelector('audio')
+  await main.play()
+  await next.play()
+  check(main.paused && !next.paused, 'Only the latest fragment plays')
+  await take.play()
+  check(next.paused && !take.paused, 'Take stops the previous fragment')
+  get('listen').click()
+  await tick()
+  check(take.paused && model.listenLabel, 'Sequential playback stops the take')
+  await main.play()
+  check(!model.listenLabel && !main.paused, 'Fragment stops sequential playback')
+  main.pause()
+  first.audio = second.audio = null
+  first.takes = []
+  await tick()
   get('merge').click()
   await idle()
   check(rows().length === 1, 'Merge')

@@ -15,6 +15,10 @@ const playback = initPlayback(chosen)
 export function listen() {
   playback.listen()
 }
+export function listenContext(index, src) {
+  playback.listen(index, src)
+}
+export const pauseListening = playback.pauseListening
 export function locked(i) {
   return !!model.state.assembly || ['queued', 'running'].includes(model.state.jobs?.[i])
 }

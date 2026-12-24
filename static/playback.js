@@ -1,4 +1,11 @@
 import { fragments, model, status } from './core.js'
+import { comparisonInputs } from './comparison.js'
+
+export function pauseOtherPlayers(current = null) {
+  for (const player of document.querySelectorAll('audio')) {
+    if (player !== current && !player.paused) player.pause()
+  }
+}
 
 export function initPlayback(chosen) {
   let playback = null
@@ -13,22 +20,37 @@ export function initPlayback(chosen) {
     model.listenLabel = ''
     status(message || (model.dirty ? 'Есть несохранённые правки' : 'Прослушивание остановлено'), error)
   }
-  function previewTracks() {
-    return chosen.value.map((i) => {
-      const { card, player: audio } = fragments.get(i)
-      const gap = model.drafts[i].gap
-      if (audio.hidden || !audio.src || ['running', 'queued'].includes(model.state.jobs?.[i]))
-        throw Error('Нет готовой записи № ' + (i + 1) + '. Озвучьте её или снимите отметку.')
+  function contextTracks(index, src) {
+    const { neighbors, candidates, error } = comparisonInputs(model.state, model.drafts, index)
+    if (error) throw Error(error)
+    const candidate = candidates.find((item) => item.src === src)
+    if (!candidate) throw Error('Запись устарела. Обновите главу.')
+    return [...neighbors, { index, src, name: candidate.label }].sort((a, b) => a.index - b.index)
+  }
+  function previewTracks(index, src) {
+    const entries = index === undefined
+      ? chosen.value.map((i) => ({ index: i }))
+      : contextTracks(index, src)
+    return entries.map(({ index: i, src, name }, n) => {
+      const { card, player } = fragments.get(i)
+      const gap = n === entries.length - 1 ? 0 : model.drafts[i].gap
+      const url = src || (!player.hidden && player.src)
+      if (!url || ['running', 'queued'].includes(model.state.jobs?.[i]))
+        throw Error('Нет готовой записи № ' + (i + 1) + '.')
       if (!Number.isInteger(gap) || gap < 0 || gap > 10000) throw Error('Проверьте паузу у № ' + (i + 1))
-      return { card, src: audio.src, gap, number: i + 1 }
+      return { card, src: url, gap, number: i + 1, name }
     })
   }
   async function loadTrack(p, index) {
     const track = p.tracks[index],
       ctx = p.ctx
-    const response = await fetch(track.src, { signal: p.abort.signal })
-    if (!response.ok) throw Error('Не удалось загрузить запись № ' + track.number)
-    return ctx.decodeAudioData(await response.arrayBuffer())
+    try {
+      const response = await fetch(track.src, { signal: p.abort.signal, cache: 'no-store' })
+      if (response.ok) return await ctx.decodeAudioData(await response.arrayBuffer())
+    } catch (error) {
+      if (p.abort.signal.aborted) throw error
+    }
+    throw Error('Не удалось воспроизвести запись № ' + track.number + '. Повторите прослушивание.')
   }
   function scheduleTrack(p, index, buffer) {
     if (p !== playback) return
@@ -68,7 +90,8 @@ export function initPlayback(chosen) {
           : time >= track.end
             ? 'Пауза ' + track.gap + ' мс'
             : 'Звучит'
-      const label = phase + ' · № ' + track.number + ' · ' + (p.index + 1) + ' из ' + p.tracks.length
+      const title = '№ ' + track.number + (track.name ? ' · ' + track.name : '')
+      const label = phase + ' · ' + title + ' · ' + (p.index + 1) + ' из ' + p.tracks.length
       if (label !== p.label || model.message !== label) {
         p.label = label
         status(label)
@@ -76,21 +99,27 @@ export function initPlayback(chosen) {
     }
     p.frame = requestAnimationFrame(() => showPlayback(p))
   }
-  async function listen() {
-    if (model.busy) return
+  async function pauseListening() {
+    const p = playback
+    if (!p) return
     try {
-      if (playback) {
-        const ctx = playback.ctx
-        if (ctx.state === 'running') await ctx.suspend()
-        else await ctx.resume()
-        if (playback?.ctx === ctx)
-          model.listenLabel = ctx.state === 'running' ? 'Ⅱ Пауза' : '▶ Продолжить'
-        return
-      }
-      const tracks = previewTracks()
+      if (p.ctx.state === 'running') await p.ctx.suspend()
+      else await p.ctx.resume()
+      if (p === playback)
+        model.listenLabel = p.ctx.state === 'running' ? 'Ⅱ Пауза' : '▶ Продолжить'
+    } catch (error) {
+      if (p === playback) stopListening(error.message, true)
+    }
+  }
+  async function listen(index, src) {
+    if (model.busy) return
+    stopListening()
+    let p
+    try {
+      const tracks = previewTracks(index, src)
       if (tracks.length < 2) return
-      for (const { player } of fragments.values()) player.pause()
-      const p = (playback = { ctx: new AudioContext(), tracks, abort: new AbortController(), index: 0 })
+      pauseOtherPlayers()
+      p = playback = { ctx: new AudioContext(), tracks, abort: new AbortController(), index: 0 }
       model.listenLabel = 'Ⅱ Пауза'
 
       status('Загрузка записей…')
@@ -106,16 +135,14 @@ export function initPlayback(chosen) {
             if (p === playback) stopListening(e.message, true)
           })
       }
-      const initial = await Promise.all(tracks.slice(0, 3).map((_, i) => loadTrack(p, i))).catch((e) => {
-        if (p === playback) stopListening(e.message, true)
-      })
+      const initial = await Promise.all(tracks.slice(0, 3).map((_, i) => loadTrack(p, i)))
       if (p !== playback) return
       initial.forEach((buffer, i) => scheduleTrack(p, i, buffer))
       showPlayback(p)
     } catch (e) {
-      if (playback) stopListening(e.message, true)
-      else status(e.message, true)
+      if (!p) status(e.message, true)
+      else if (p === playback) stopListening(e.message, true)
     }
   }
-  return { listen, stopListening }
+  return { listen, pauseListening, stopListening }
 }

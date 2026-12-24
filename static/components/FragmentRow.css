@@ -33,6 +33,21 @@
   color: #17604d;
   font-weight: 650;
 }
+.fragment-row .comparison-controls {
+  border-top: 1px solid #dce1db;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+.fragment-row .comparison-result {
+  flex: 1 1 240px;
+}
+.fragment-row .recommended {
+  background: #dcefe5;
+  color: #15533e;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 14px;
+}
 .fragment-row[data-job='running'] {
   border-color: #168169;
   background: #f3fff9;

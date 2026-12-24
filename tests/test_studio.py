@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 import wave
@@ -97,6 +98,37 @@ class ChapterBuild(QueueCase):
         self.join.assert_called_once()
         self.assertTrue((self.folder / "chapter.wav").exists())
 
+    def test_compare_inputs_for_both_manifest_formats_and_choose(self):
+        self.record_chapter()
+        state = projects.load(self.folder)
+        path = projects.recording(self.folder, 0, state["rows"][0])
+        manifest = path.with_suffix(".takes.json")
+        takes = [f"0-{i:020x}.wav" for i in (1, 2)]
+        for i, name in enumerate(takes):
+            wav(self.folder / name, size=2400 + 100 * i)
+        info = {name: dict(profile="stable", temperature=0.3) for name in takes}
+        for data in (takes, info):
+            manifest.write_text(json.dumps(data), encoding="utf8")
+            files = [path, manifest, self.folder / "state.json", *(self.folder / t for t in takes)]
+            before = [sha256(f.read_bytes()).digest() for f in files]
+            queue = runtime.snapshot()
+            current = projects.view(self.folder, projects.load(self.folder))
+            self.assertEqual(before, [sha256(f.read_bytes()).digest() for f in files])
+            self.assertEqual(queue, runtime.snapshot())
+            row = current["rows"][0]
+            self.assertEqual(row["audio"], path.name)
+            self.assertEqual(row["takes"], takes)
+            self.assertEqual(row["takeInfo"], info if data is info else {})
+            self.assertEqual(current["version"], state["version"])
+        chosen = (self.folder / takes[1]).read_bytes()
+        with chapter_pools(1):
+            api.dispatch("choose-take", dict(current, index=0, take=takes[1]))
+        self.assertEqual(path.read_bytes(), chosen)
+        self.assertFalse(manifest.exists())
+        self.assertFalse(any((self.folder / name).exists() for name in takes))
+        self.join.assert_called_once()
+        self.render.assert_not_called()
+
 
 class Editor(unittest.TestCase):
     def test_ui_assets(self):
@@ -132,6 +164,9 @@ class Editor(unittest.TestCase):
                     "library",
                     "editor",
                     "playback",
+                    "comparison",
+                    "intonation",
+                    "intonation-worker",
                     "queue",
                     "vue",
                 ):
