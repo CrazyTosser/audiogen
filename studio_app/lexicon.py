@@ -14,7 +14,10 @@ def accent_file(book):
 def lexicon(book):
     path = accent_file(book)
     if not path.exists():
-        return {"stress": {}, "pronunciation": {"солнце": "со́нце"} if book is None else {}}
+        return {
+            "stress": {},
+            "pronunciation": {"солнце": "со́нце"} if book is None else {},
+        }
     raw = json.loads(path.read_text(encoding="utf8"))
     # Older book dictionaries were flat word -> stressed word maps.
     return raw if "stress" in raw else {"stress": raw, "pronunciation": {}}
@@ -45,7 +48,11 @@ def apply_accents(state):
 
     for row in state["rows"]:
         text = row["text"]
-        spoken = re.sub(r"(?<!\w)[а-яёА-ЯЁ\u0301\u0341]+(?!\w)", mark, text) if words else text
+        spoken = (
+            re.sub(r"(?<!\w)[а-яёА-ЯЁ\u0301\u0341]+(?!\w)", mark, text)
+            if words
+            else text
+        )
         expected = spoken if spoken != text else None
         if row.get("spoken") != expected:
             changed = True
@@ -73,15 +80,23 @@ def edit_accent(state, data):
         del words[key]
     if value:
         if section == "stress":
-            if len(value) > 100 or not re.fullmatch(r"[а-яё]*[аеёиоуыэюя]\u0301[а-яё]*", value, re.I):
+            if len(value) > 100 or not re.fullmatch(
+                r"[а-яё]*[аеёиоуыэюя]\u0301[а-яё]*", value, re.I
+            ):
                 raise ValueError("Введите одно слово с ударением, например Кэ́мбридж.")
             key = plain(value).lower()
         else:
             key = data.get("source", "").strip().lower()
             if not re.fullmatch(r"[а-яё]{1,100}", key):
                 raise ValueError("Введите исходное слово без ударения.")
-            if len(value) > 100 or not re.fullmatch(r"[а-яё]+(?:[- ][а-яё]+)*", plain(value), re.I) or re.search(r"(?<![аеёиоуыэюя])\u0301", value, re.I):
-                raise ValueError("Введите произношение русскими буквами, например со́нце.")
+            if (
+                len(value) > 100
+                or not re.fullmatch(r"[а-яё]+(?:[- ][а-яё]+)*", plain(value), re.I)
+                or re.search(r"(?<![аеёиоуыэюя])\u0301", value, re.I)
+            ):
+                raise ValueError(
+                    "Введите произношение русскими буквами, например со́нце."
+                )
         words[key] = value
     elif not old:
         raise ValueError("Введите слово.")

@@ -20,13 +20,17 @@ class Editor(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
+
                 def get(path, status=200):
                     client = HTTPConnection(*server.server_address, timeout=5)
                     try:
                         client.request("GET", path)
                         with client.getresponse() as response:
                             self.assertEqual(response.status, status, path)
-                            return response.headers.get_content_type(), response.read().decode()
+                            return (
+                                response.headers.get_content_type(),
+                                response.read().decode(),
+                            )
                     finally:
                         client.close()
 
@@ -35,13 +39,30 @@ class Editor(unittest.TestCase):
                 self.assertIn('type="module" src="/static/main.js"', page)
                 self.assertIn('href="/static/studio.css"', page)
                 self.assertEqual(get("/static/studio.css")[0], "text/css")
-                for module in ("main", "core", "library", "editor", "playback", "queue", "vue"):
+                for module in (
+                    "main",
+                    "core",
+                    "library",
+                    "editor",
+                    "playback",
+                    "queue",
+                    "vue",
+                ):
                     mime, source = get(f"/static/{module}.js")
                     self.assertEqual(mime, "text/javascript")
                     self.assertTrue(source.strip())
                 self.assertNotIn("<template", page)
-                for component in ("App", "LibraryPanel", "BatchDialog", "VoiceDialog", "QueuePanel",
-                                  "LexiconPanel", "ChapterEditor", "FragmentRow", "EditorControls"):
+                for component in (
+                    "App",
+                    "LibraryPanel",
+                    "BatchDialog",
+                    "VoiceDialog",
+                    "QueuePanel",
+                    "LexiconPanel",
+                    "ChapterEditor",
+                    "FragmentRow",
+                    "EditorControls",
+                ):
                     mime, source = get(f"/static/components/{component}.js")
                     self.assertEqual(mime, "text/javascript")
                     self.assertIn("template:", source)
@@ -53,12 +74,18 @@ class Editor(unittest.TestCase):
                     self.assertTrue(styles.strip())
                 import base64
                 import hashlib
+
                 mime, fallback = get("/static/vue-3.5.13.global.prod.js")
                 self.assertEqual(mime, "text/javascript")
-                digest = base64.b64encode(hashlib.sha384(fallback.encode()).digest()).decode()
+                digest = base64.b64encode(
+                    hashlib.sha384(fallback.encode()).digest()
+                ).decode()
                 _, loader = get("/static/vue.js")
                 self.assertIn("sha384-" + digest, loader)
-                self.assertIn("https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js", loader)
+                self.assertIn(
+                    "https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js",
+                    loader,
+                )
                 for path in ("/static/../studio.py", "/static/missing.js", "/static/"):
                     get(path, 404)
             finally:
@@ -66,16 +93,31 @@ class Editor(unittest.TestCase):
                 thread.join()
 
     def test_identical_books_and_legacy_project(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+        ):
             digest = sha256(b"same")
             args = (settings.VOICES[0], 1, {})
             legacy = sha256(b"same" + repr(args).encode()).hexdigest()[:24]
             folder = Path(root) / legacy
             folder.mkdir()
-            projects.save(folder, dict(book="a.fb2", chapter=1, voice=args[0], version=3,
-                                     rows=[dict(text="Edited", gap=0)]))
+            projects.save(
+                folder,
+                dict(
+                    book="a.fb2",
+                    chapter=1,
+                    voice=args[0],
+                    version=3,
+                    rows=[dict(text="Edited", gap=0)],
+                ),
+            )
+
             def project(name):
-                return projects.chapter_state(Path(name), *args, digest, lambda: [dict(text="New", gap=0)])
+                return projects.chapter_state(
+                    Path(name), *args, digest, lambda: [dict(text="New", gap=0)]
+                )
+
             self.assertEqual(project("a.fb2")["id"], legacy)
             second = project("b.fb2")
             self.assertEqual(second["book"], "b.fb2")
@@ -84,33 +126,39 @@ class Editor(unittest.TestCase):
 
     def test_edit(self):
         def fake(folder, voice, i, row):
-            with wave.open(str(projects.recording(folder, i, row)), 'wb') as out:
-                out.setparams((1, 2, 24000, 0, 'NONE', ''))
+            with wave.open(str(projects.recording(folder, i, row)), "wb") as out:
+                out.setparams((1, 2, 24000, 0, "NONE", ""))
                 out.writeframes(bytes([1, 0]))
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, 'OUT', Path(root)), patch.object(synthesis, 'generate', side_effect=fake) as gen:
-            args = dict(book='demo.fb2', voice=settings.VOICES[0], chapter=1)
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+            patch.object(synthesis, "generate", side_effect=fake) as gen,
+        ):
+            args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             data = projects.open_chapter(args)
-            data = api.dispatch('generate', data)
+            data = api.dispatch("generate", data)
             self.assertEqual(gen.call_count, 2)
-            sibling = data['rows'][1]['audio']
-            data['rows'][0].update(text='Ра́ннее утро', gap=500)
-            data = api.dispatch('save', data)
-            self.assertEqual(data['rows'][0]['text'], 'Ра́ннее утро')
-            self.assertIsNone(data['rows'][0]['audio'])
-            self.assertFalse(data['compiled'])
-            self.assertEqual(data['rows'][1]['audio'], sibling)
-            data = api.dispatch('generate', dict(data, index=0))
+            sibling = data["rows"][1]["audio"]
+            data["rows"][0].update(text="Ра́ннее утро", gap=500)
+            data = api.dispatch("save", data)
+            self.assertEqual(data["rows"][0]["text"], "Ра́ннее утро")
+            self.assertIsNone(data["rows"][0]["audio"])
+            self.assertFalse(data["compiled"])
+            self.assertEqual(data["rows"][1]["audio"], sibling)
+            data = api.dispatch("generate", dict(data, index=0))
             self.assertEqual(gen.call_count, 3)
             self.assertEqual(projects.open_chapter(args), data)
-            data['rows'][0]['gap'] = 250
-            data = api.dispatch('generate', api.dispatch('save', data))
+            data["rows"][0]["gap"] = 250
+            data = api.dispatch("generate", api.dispatch("save", data))
             self.assertEqual(gen.call_count, 3)
-            with wave.open(str(Path(root)/data['id']/'chapter.wav')) as wav:
+            with wave.open(str(Path(root) / data["id"] / "chapter.wav")) as wav:
                 self.assertEqual(wav.getnframes(), 6002)
 
     def test_queue(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier, Event
+
         active = Barrier(3, timeout=5)
         release = Event()
 
@@ -122,7 +170,12 @@ class Editor(unittest.TestCase):
                 out.setparams((1, 2, 24000, 0, "NONE", ""))
                 out.writeframes(bytes([1, 0]))
 
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), patch.object(settings, "WINDOWS", True), patch.object(synthesis, "render", render):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+            patch.object(settings, "WINDOWS", True),
+            patch.object(synthesis, "render", render),
+        ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             data = projects.open_chapter(args)
             folder = Path(root) / data["id"]
@@ -139,15 +192,21 @@ class Editor(unittest.TestCase):
                 job = pool.submit(api.dispatch, "generate", data)
                 try:
                     active.wait()
-                    self.assertEqual(runtime.snapshot()[data["id"]]["jobs"],
-                                     {0: "running", 1: "running", 2: "queued"})
+                    self.assertEqual(
+                        runtime.snapshot()[data["id"]]["jobs"],
+                        {0: "running", 1: "running", 2: "queued"},
+                    )
                 finally:
                     release.set()
                 self.assertTrue(job.result()["compiled"])
             self.assertNotIn(data["id"], runtime.snapshot())
 
     def test_import(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "ROOT", Path(root)), patch.object(settings, "OUT", Path(root)/"output"):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "ROOT", Path(root)),
+            patch.object(settings, "OUT", Path(root) / "output"),
+        ):
             events = []
             raw = Path("demo.fb2").read_bytes()
             result = library.import_book("Книга.FB2", raw, events.append)
@@ -156,9 +215,15 @@ class Editor(unittest.TestCase):
             self.assertEqual(events[-1]["total"], 4)
             self.assertEqual(events[-1]["chapter"], 2)
             with patch.object(library, "fragments", side_effect=AssertionError):
-                data = projects.open_chapter(dict(book="Книга.fb2", chapter=2, voice=settings.VOICES[0]))
+                data = projects.open_chapter(
+                    dict(book="Книга.fb2", chapter=2, voice=settings.VOICES[0])
+                )
                 self.assertEqual(data["rows"][0]["text"], "Письмо")
-            for name, body in [("../bad.fb2", raw), ("bad.fb2", b"<bad>"), ("Книга.fb2", raw+b" ")]:
+            for name, body in [
+                ("../bad.fb2", raw),
+                ("bad.fb2", b"<bad>"),
+                ("Книга.fb2", raw + b" "),
+            ]:
                 with self.assertRaises(ValueError):
                     library.import_book(name, body, events.append)
             self.assertEqual(library.books()["Книга.fb2"].read_bytes(), raw)
@@ -169,14 +234,26 @@ class Editor(unittest.TestCase):
         import threading
         from urllib.parse import quote
         from http.client import HTTPConnection
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "ROOT", Path(root)), patch.object(settings, "OUT", Path(root)/"output"):
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "ROOT", Path(root)),
+            patch.object(settings, "OUT", Path(root) / "output"),
+        ):
             with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 thread = threading.Thread(target=server.handle_request, daemon=True)
                 thread.start()
                 client = HTTPConnection(*server.server_address, timeout=10)
                 try:
-                    client.request("POST", "/upload", Path("demo.fb2").read_bytes(),
-                                   {"Content-Type": "application/octet-stream", "X-Book-Name": quote("Пример.fb2")})
+                    client.request(
+                        "POST",
+                        "/upload",
+                        Path("demo.fb2").read_bytes(),
+                        {
+                            "Content-Type": "application/octet-stream",
+                            "X-Book-Name": quote("Пример.fb2"),
+                        },
+                    )
                     response = client.getresponse()
                     self.assertEqual(response.status, 200)
                     events = [json.loads(line) for line in response]
@@ -190,6 +267,7 @@ class Editor(unittest.TestCase):
     def test_edit_other_chapter_while_running(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
+
         started, release = Event(), Event()
 
         def fake(folder, voice, i, row):
@@ -200,9 +278,16 @@ class Editor(unittest.TestCase):
                 out.setparams((1, 2, 24000, 0, "NONE", ""))
                 out.writeframes(bytes([1, 0]))
 
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), patch.object(synthesis, "generate", side_effect=fake):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+            patch.object(synthesis, "generate", side_effect=fake),
+        ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
-            with ThreadPoolExecutor(2) as pool, patch.object(runtime, "background", pool):
+            with (
+                ThreadPoolExecutor(2) as pool,
+                patch.object(runtime, "background", pool),
+            ):
                 first = projects.open_chapter(args)
                 try:
                     pending = api.dispatch("enqueue", first)
@@ -225,13 +310,18 @@ class Editor(unittest.TestCase):
             self.assertTrue(other["compiled"])
 
     def test_merge_and_keep_audio(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+        ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             data = projects.open_chapter(args)
             folder = Path(root) / data["id"]
             original = projects.load(folder)
-            original["rows"] = [dict(text=t, gap=i*100) for i,t in enumerate(
-                ["Утро", "Город спал.", "Светало.", "Конец."])]
+            original["rows"] = [
+                dict(text=t, gap=i * 100)
+                for i, t in enumerate(["Утро", "Город спал.", "Светало.", "Конец."])
+            ]
             original["rows"][-1]["gap"] = 0
             projects.save(folder, original)
             sibling = projects.recording(folder, 3, original["rows"][3])
@@ -246,27 +336,48 @@ class Editor(unittest.TestCase):
             data["rows"][1]["text"] = "Город ещё спал."
             result = api.dispatch("save", dict(data, merge=[0, 1, 2]))
             self.assertEqual(len(result["rows"]), 2)
-            self.assertEqual(result["rows"][0]["text"], "Утро. Город ещё спал. Светало.")
+            self.assertEqual(
+                result["rows"][0]["text"], "Утро. Город ещё спал. Светало."
+            )
             self.assertEqual(result["rows"][0]["gap"], 200)
             self.assertIsNone(result["rows"][0]["audio"])
-            self.assertEqual(api.dispatch("save", result)["rows"][1]["audio"], sibling.name)
+            self.assertEqual(
+                api.dispatch("save", result)["rows"][1]["audio"], sibling.name
+            )
 
     def test_websocket_queue(self):
         import json
         import threading
         from websockets.sync.client import connect
         from concurrent.futures import ThreadPoolExecutor
+
         release = threading.Event()
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), patch.object(synthesis, "generate", side_effect=lambda *args: release.wait(5)):
-            with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, ThreadPoolExecutor(2) as pool, patch.object(runtime, "background", pool):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+            patch.object(
+                synthesis, "generate", side_effect=lambda *args: release.wait(5)
+            ),
+        ):
+            with (
+                ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
+                ThreadPoolExecutor(2) as pool,
+                patch.object(runtime, "background", pool),
+            ):
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 host = "127.0.0.1:" + str(server.server_port)
                 url = "ws://" + host + "/progress"
                 try:
-                    with connect(url, origin="http://" + host, proxy=None, close_timeout=1) as client:
+                    with connect(
+                        url, origin="http://" + host, proxy=None, close_timeout=1
+                    ) as client:
                         self.assertEqual(json.loads(client.recv(2)), {})
                         for n in (1, 2):
-                            result = projects.open_chapter(dict(book="demo.fb2", voice=settings.VOICES[0], chapter=n))
+                            result = projects.open_chapter(
+                                dict(
+                                    book="demo.fb2", voice=settings.VOICES[0], chapter=n
+                                )
+                            )
                             api.dispatch("enqueue", result)
                             queue = json.loads(client.recv(2))
                             self.assertEqual(len(queue), n)
@@ -283,6 +394,7 @@ class Editor(unittest.TestCase):
     def test_two_independent_fragments_same_chapter(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
+
         started = [Event(), Event()]
         release = Event()
 
@@ -292,13 +404,23 @@ class Editor(unittest.TestCase):
                 raise TimeoutError("Second fragment did not start")
             with wave.open(str(projects.recording(folder, i, row)), "wb") as out:
                 out.setparams((1, 2, 24000, 0, "NONE", ""))
-                out.writeframes(bytes([i+1, 0]))
+                out.writeframes(bytes([i + 1, 0]))
 
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), patch.object(synthesis, "generate", side_effect=fake):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+            patch.object(synthesis, "generate", side_effect=fake),
+        ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
-            with patch.object(neural, "join", wraps=neural.join) as join, ThreadPoolExecutor(2) as pool, patch.object(runtime, "background", pool):
+            with (
+                patch.object(neural, "join", wraps=neural.join) as join,
+                ThreadPoolExecutor(2) as pool,
+                patch.object(runtime, "background", pool),
+            ):
                 try:
-                    first = api.dispatch("enqueue", dict(projects.open_chapter(args), index=0))
+                    first = api.dispatch(
+                        "enqueue", dict(projects.open_chapter(args), index=0)
+                    )
                     self.assertTrue(started[0].wait(2))
                     with self.assertRaises(ValueError):
                         api.dispatch("enqueue", dict(first, index=0))
@@ -321,16 +443,29 @@ class Editor(unittest.TestCase):
         import json
         import subprocess
         import sys
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)):
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+        ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             other = dict(args, voice=settings.VOICES[1])
             source = projects.open_chapter(args)
             source["rows"][0].update(text="Раннее утро", gap=335)
             source = api.dispatch("save", dict(source, checkpoint=True))
             target = projects.open_chapter(other)
+
             def switch(state, mode):
-                return api.dispatch("switch", dict(state, mode=mode, sourceVoice=source["voice"],
-                                                 sourceVersion=source["version"]))
+                return api.dispatch(
+                    "switch",
+                    dict(
+                        state,
+                        mode=mode,
+                        sourceVoice=source["voice"],
+                        sourceVersion=source["version"],
+                    ),
+                )
+
             copied = switch(target, "keep")
             self.assertEqual(copied["rows"], source["rows"])
             self.assertNotEqual(copied["id"], source["id"])
@@ -345,8 +480,11 @@ from studio_app import settings, projects, api
 settings.OUT=Path(sys.argv[1])
 state=projects.open_chapter(json.loads(sys.argv[2]))
 print(json.dumps(api.dispatch('restore',state)))"""
-            restored = json.loads(subprocess.check_output(
-                [sys.executable, "-B", "-c", script, root, json.dumps(other)]))
+            restored = json.loads(
+                subprocess.check_output(
+                    [sys.executable, "-B", "-c", script, root, json.dumps(other)]
+                )
+            )
             self.assertEqual(restored["rows"], merged["rows"])
             self.assertEqual(len(restored["rows"]), 1)
             self.assertTrue(restored["saved"])
@@ -356,6 +494,7 @@ print(json.dumps(api.dispatch('restore',state)))"""
     def test_cancel_queued_and_chapter(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier, Event
+
         for whole in (False, True):
             barrier, release = Barrier(3, timeout=5), Event()
 
@@ -366,20 +505,30 @@ print(json.dumps(api.dispatch('restore',state)))"""
                     out.setparams((1, 2, 24000, 0, "NONE", ""))
                     out.writeframes(bytes([1, 0]))
 
-            with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), patch.object(settings, "WINDOWS", True), patch.object(synthesis, "render", side_effect=fake) as render:
+            with (
+                tempfile.TemporaryDirectory() as root,
+                patch.object(settings, "OUT", Path(root)),
+                patch.object(settings, "WINDOWS", True),
+                patch.object(synthesis, "render", side_effect=fake) as render,
+            ):
                 args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
                 data = projects.open_chapter(args)
                 folder = Path(root) / data["id"]
                 state = projects.load(folder)
                 state["rows"].append(dict(text="Третий", gap=0))
                 projects.save(folder, state)
-                with ThreadPoolExecutor(2) as pool, patch.object(runtime, "background", pool):
+                with (
+                    ThreadPoolExecutor(2) as pool,
+                    patch.object(runtime, "background", pool),
+                ):
                     active = api.dispatch("enqueue", data)
                     try:
                         barrier.wait()
                         with self.assertRaises(ValueError):
                             api.dispatch("cancel", data)
-                        api.dispatch("cancel", active if whole else dict(active, index=2))
+                        api.dispatch(
+                            "cancel", active if whole else dict(active, index=2)
+                        )
                         jobs = runtime.snapshot()[data["id"]]["jobs"]
                         self.assertEqual(jobs[2], "cancelled")
                         self.assertEqual(jobs[0], "cancelled" if whole else "running")
@@ -389,11 +538,14 @@ print(json.dumps(api.dispatch('restore',state)))"""
                 self.assertEqual(render.call_count, 2)
                 self.assertFalse(finished["compiled"])
                 self.assertFalse(finished["active"])
-                self.assertEqual(sum(bool(r["audio"]) for r in finished["rows"]), 0 if whole else 2)
+                self.assertEqual(
+                    sum(bool(r["audio"]) for r in finished["rows"]), 0 if whole else 2
+                )
 
     def test_cancel_preserves_previous_take(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
+
         started, release = Event(), Event()
 
         def fake(lines, path, voice, rate):
@@ -401,13 +553,23 @@ print(json.dumps(api.dispatch('restore',state)))"""
             release.wait(5)
             path.write_bytes(b"discard")
 
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), patch.object(settings, "WINDOWS", True), patch.object(synthesis, "render", fake):
-            data = projects.open_chapter(dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1))
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+            patch.object(settings, "WINDOWS", True),
+            patch.object(synthesis, "render", fake),
+        ):
+            data = projects.open_chapter(
+                dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
+            )
             folder = Path(root) / data["id"]
             original = projects.recording(folder, 0, data["rows"][0])
             original.write_bytes(b"original")
             (folder / "chapter.wav").write_bytes(b"compiled")
-            with ThreadPoolExecutor(2) as pool, patch.object(runtime, "background", pool):
+            with (
+                ThreadPoolExecutor(2) as pool,
+                patch.object(runtime, "background", pool),
+            ):
                 active = api.dispatch("enqueue", dict(data, index=0))
                 try:
                     self.assertTrue(started.wait(2))
@@ -421,7 +583,9 @@ print(json.dumps(api.dispatch('restore',state)))"""
     def test_zip_import(self):
         import io
         import zipfile
+
         raw = Path("demo.fb2").read_bytes()
+
         def archive(*names):
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -429,25 +593,37 @@ print(json.dumps(api.dispatch('restore',state)))"""
                     z.writestr(name, raw)
             return buf.getvalue()
 
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "ROOT", Path(root)), patch.object(settings, "OUT", Path(root)/"output"):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "ROOT", Path(root)),
+            patch.object(settings, "OUT", Path(root) / "output"),
+        ):
             events = []
             packed = archive("папка/роман.FB2", "cover.jpg")
             result = library.import_book("Книга.FB2.ZIP", packed, events.append)
             self.assertEqual(result["titles"], ["Утро", "Письмо"])
             self.assertEqual(events[0]["stage"], "Распаковка FB2.ZIP")
             self.assertEqual(library.books()["Книга.fb2"].read_bytes(), raw)
-            self.assertEqual(len(list((Path(root)/"books").iterdir())), 1)
-            for invalid in [b"bad zip", archive("cover.jpg"), archive("a.fb2", "b.fb2")]:
+            self.assertEqual(len(list((Path(root) / "books").iterdir())), 1)
+            for invalid in [
+                b"bad zip",
+                archive("cover.jpg"),
+                archive("a.fb2", "b.fb2"),
+            ]:
                 with self.assertRaises(ValueError):
                     library.import_book("bad.fb2.zip", invalid, events.append)
             with self.assertRaises(ValueError):
                 library.import_book("Книга.fb2.zip", packed, events.append)
-            with patch.object(library, "MAX_BOOK", len(raw)-1), self.assertRaises(ValueError):
+            with (
+                patch.object(library, "MAX_BOOK", len(raw) - 1),
+                self.assertRaises(ValueError),
+            ):
                 library.unpack_fb2(packed)
 
     def test_batch_selection_and_resume(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
+
         release = Event()
         rendered = []
 
@@ -459,12 +635,23 @@ print(json.dumps(api.dispatch('restore',state)))"""
                 out.setparams((1, 2, 24000, 0, "NONE", ""))
                 out.writeframes(bytes([1, 0]))
 
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "ROOT", Path(root)), patch.object(settings, "OUT", Path(root)/"output"), patch.object(synthesis, "generate", fake):
-            library = Path(root)/"books"
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "ROOT", Path(root)),
+            patch.object(settings, "OUT", Path(root) / "output"),
+            patch.object(synthesis, "generate", fake),
+        ):
+            library = Path(root) / "books"
             library.mkdir()
-            (library/"test.fb2").write_text("<FictionBook><body>" + "".join(
-                f"<section><p>{t}</p><p>Текст.</p></section>" for t in ["Утро", "День", "Вечер"]
-            ) + "</body></FictionBook>", encoding="utf8")
+            (library / "test.fb2").write_text(
+                "<FictionBook><body>"
+                + "".join(
+                    f"<section><p>{t}</p><p>Текст.</p></section>"
+                    for t in ["Утро", "День", "Вечер"]
+                )
+                + "</body></FictionBook>",
+                encoding="utf8",
+            )
             args = dict(book="test.fb2", voice=settings.VOICES[0])
             first = projects.open_chapter(dict(args, chapter=1))
             first["rows"][0]["text"] = "Рассвет."
@@ -473,12 +660,17 @@ print(json.dumps(api.dispatch('restore',state)))"""
             api.dispatch("generate", dict(first, index=1))
             rendered.clear()
             release.clear()
-            with ThreadPoolExecutor(2) as pool, patch.object(runtime, "background", pool):
+            with (
+                ThreadPoolExecutor(2) as pool,
+                patch.object(runtime, "background", pool),
+            ):
                 try:
                     for invalid in [[], [0], [1, 4], [True]]:
                         with self.assertRaises(ValueError):
                             api.dispatch("enqueue-book", dict(args, chapters=invalid))
-                    selected = api.dispatch("enqueue-book", dict(args, chapters=[3, 1, 3]))
+                    selected = api.dispatch(
+                        "enqueue-book", dict(args, chapters=[3, 1, 3])
+                    )
                     self.assertEqual(selected["queued"], [1, 3])
                     self.assertEqual(set(runtime.snapshot()[first["id"]]["jobs"]), {0})
                     whole = api.dispatch("enqueue-book", dict(args, chapters="all"))
@@ -488,17 +680,26 @@ print(json.dumps(api.dispatch('restore',state)))"""
                     release.set()
             self.assertEqual(len(rendered), 5)
             self.assertIn("Рассвет.", rendered)
-            self.assertEqual(api.dispatch("enqueue-book", dict(args, chapters="all"))["ready"], [1,2,3])
+            self.assertEqual(
+                api.dispatch("enqueue-book", dict(args, chapters="all"))["ready"],
+                [1, 2, 3],
+            )
 
     def test_fragment_voice_and_cleanup(self):
         calls = []
+
         def fake(lines, path, voice, rate):
             calls.append(voice)
             with wave.open(str(path), "wb") as out:
                 out.setparams((1, 2, 24000, 0, "NONE", ""))
                 out.writeframes(bytes([len(calls), 0]))
 
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), patch.object(settings, "WINDOWS", True), patch.object(synthesis, "render", fake):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+            patch.object(settings, "WINDOWS", True),
+            patch.object(synthesis, "render", fake),
+        ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             data = api.dispatch("generate", projects.open_chapter(args))
             folder = Path(root) / data["id"]
@@ -524,15 +725,23 @@ print(json.dumps(api.dispatch('restore',state)))"""
             self.assertTrue(clean["saved"])
             self.assertFalse(clean["compiled"])
             self.assertFalse(any(row["audio"] for row in clean["rows"]))
-            self.assertEqual(projects.open_chapter(args)["rows"][0]["speaker"], settings.VOICES[1])
+            self.assertEqual(
+                projects.open_chapter(args)["rows"][0]["speaker"], settings.VOICES[1]
+            )
 
     def test_mp3_download(self):
         import threading
         import subprocess
         from http.client import HTTPConnection
         from imageio_ffmpeg import get_ffmpeg_exe
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)):
-            data = projects.open_chapter(dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1))
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+        ):
+            data = projects.open_chapter(
+                dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
+            )
             source = Path(root) / data["id"] / "chapter.wav"
             with wave.open(str(source), "wb") as wav:
                 wav.setparams((1, 2, 24000, 0, "NONE", ""))
@@ -550,13 +759,29 @@ print(json.dumps(api.dispatch('restore',state)))"""
                 finally:
                     client.close()
             self.assertTrue(content.startswith(b"ID3"))
-            decoded = subprocess.check_output([get_ffmpeg_exe(), "-loglevel", "error", "-f", "mp3",
-                                               "-i", "pipe:0", "-f", "s16le", "pipe:1"], input=content)
-            self.assertAlmostEqual(len(decoded)/48000, 1, delta=.06)
+            decoded = subprocess.check_output(
+                [
+                    get_ffmpeg_exe(),
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "mp3",
+                    "-i",
+                    "pipe:0",
+                    "-f",
+                    "s16le",
+                    "pipe:1",
+                ],
+                input=content,
+            )
+            self.assertAlmostEqual(len(decoded) / 48000, 1, delta=0.06)
             self.assertTrue(source.exists())
 
     def test_book_accent_panel(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+        ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             data = projects.open_chapter(args)
             data["rows"][0]["gap"] = 321
@@ -586,47 +811,96 @@ print(json.dumps(api.dispatch('restore',state)))"""
             self.assertTrue(cleared["saved"])
 
     def test_dictionary_scopes_and_pronunciation(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "ROOT", Path(root)), patch.object(settings, "OUT", Path(root)/"output"):
-            books = Path(root)/"books"
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "ROOT", Path(root)),
+            patch.object(settings, "OUT", Path(root) / "output"),
+        ):
+            books = Path(root) / "books"
             books.mkdir()
             for name in ("А", "Б"):
-                (books/f"{name}.fb2").write_text(f"<FictionBook><body><p>Солнце и замок.</p><p>{name}</p></body></FictionBook>", encoding="utf8")
+                (books / f"{name}.fb2").write_text(
+                    f"<FictionBook><body><p>Солнце и замок.</p><p>{name}</p></body></FictionBook>",
+                    encoding="utf8",
+                )
+
             def read(name):
-                return projects.open_chapter(dict(book=name+".fb2", chapter=1, voice=settings.VOICES[0]))
+                return projects.open_chapter(
+                    dict(book=name + ".fb2", chapter=1, voice=settings.VOICES[0])
+                )
+
             a = read("А")
             self.assertEqual(a["rows"][0]["spoken"], "Со́нце и замок.")
             a = api.dispatch("accent", dict(a, scope="global", word="за́мок"))
             self.assertEqual(read("Б")["rows"][0]["spoken"], "Со́нце и за́мок.")
             a = api.dispatch("accent", dict(a, scope="book", word="замо́к"))
-            a = api.dispatch("accent", dict(a, scope="book", section="pronunciation", source="солнце", word="со́нцэ"))
+            a = api.dispatch(
+                "accent",
+                dict(
+                    a,
+                    scope="book",
+                    section="pronunciation",
+                    source="солнце",
+                    word="со́нцэ",
+                ),
+            )
             self.assertEqual(a["rows"][0]["text"], "Солнце и замок.")
             self.assertEqual(a["rows"][0]["spoken"], "Со́нцэ и замо́к.")
             self.assertEqual(read("Б")["rows"][0]["spoken"], "Со́нце и за́мок.")
-            a = api.dispatch("accent", dict(a, section="pronunciation", oldKey="солнце", old="со́нцэ", word=""))
+            a = api.dispatch(
+                "accent",
+                dict(a, section="pronunciation", oldKey="солнце", old="со́нцэ", word=""),
+            )
             self.assertEqual(a["rows"][0]["spoken"], "Со́нце и замо́к.")
             a = api.dispatch("accent", dict(a, word="со́лнце"))
             self.assertEqual(a["rows"][0]["spoken"], "Со́лнце и замо́к.")
-            b = api.dispatch("accent", dict(read("Б"), scope="global", section="pronunciation", oldKey="солнце", old="со́нце", word=""))
+            b = api.dispatch(
+                "accent",
+                dict(
+                    read("Б"),
+                    scope="global",
+                    section="pronunciation",
+                    oldKey="солнце",
+                    old="со́нце",
+                    word="",
+                ),
+            )
             self.assertEqual(b["rows"][0]["spoken"], "Солнце и за́мок.")
             self.assertEqual(read("А")["rows"][0]["spoken"], "Со́лнце и замо́к.")
 
     def test_legacy_dictionary(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+        ):
             path = lexicon.accent_file("demo.fb2")
             path.parent.mkdir()
             path.write_text('{"утро":"у́тро"}', encoding="utf8")
-            data = projects.open_chapter(dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1))
+            data = projects.open_chapter(
+                dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
+            )
             self.assertEqual(data["rows"][0]["spoken"], "У́тро")
-            data = api.dispatch("accent", dict(data, section="pronunciation", source="город", word="го́рат"))
-            self.assertEqual(data["lexicons"]["book"]["stress"], {"утро":"у́тро"})
+            data = api.dispatch(
+                "accent",
+                dict(data, section="pronunciation", source="город", word="го́рат"),
+            )
+            self.assertEqual(data["lexicons"]["book"]["stress"], {"утро": "у́тро"})
             self.assertEqual(data["rows"][0]["spoken"], "У́тро")
 
     def test_continuous_take(self):
         def fake(lines, path, voice, rate):
             with wave.open(str(path), "wb") as out:
                 out.setparams((1, 2, 24000, 0, "NONE", ""))
-                out.writeframes(b"\x00\x10" * 12000 + bytes(12000) + b"\x00\x20" * 12000)
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), patch.object(settings, "WINDOWS", True), patch.object(synthesis, "render", side_effect=fake) as render:
+                out.writeframes(
+                    b"\x00\x10" * 12000 + bytes(12000) + b"\x00\x20" * 12000
+                )
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+            patch.object(settings, "WINDOWS", True),
+            patch.object(synthesis, "render", side_effect=fake) as render,
+        ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             data = projects.open_chapter(args)
             data["rows"][1]["text"] = "Вечер."
@@ -640,48 +914,67 @@ print(json.dumps(api.dispatch('restore',state)))"""
             self.assertEqual(len(parts), 2)
             before = [p.read_bytes() for p in parts]
             with wave.open(str(folder / "chapter.wav")) as audio:
-                self.assertEqual(audio.getnframes(), 24000 + 2*960 + 20400)
-            with patch.object(neural, "split_take", side_effect=ValueError("ambiguous")):
+                self.assertEqual(audio.getnframes(), 24000 + 2 * 960 + 20400)
+            with patch.object(
+                neural, "split_take", side_effect=ValueError("ambiguous")
+            ):
                 with self.assertRaisesRegex(ValueError, "ambiguous"):
                     api.dispatch("generate", dict(data, group=[0, 1]))
                 self.assertEqual([p.read_bytes() for p in parts], before)
                 data = projects.open_chapter(args)
                 self.assertTrue(data["compiled"])
-                data = api.dispatch("clear-audio",data)
+                data = api.dispatch("clear-audio", data)
                 render.reset_mock()
-                data = api.dispatch("generate",dict(data, continuous=True))
+                data = api.dispatch("generate", dict(data, continuous=True))
                 self.assertEqual(render.call_count, 3)
                 self.assertTrue(data["compiled"])
             data["rows"][1]["speaker"] = settings.VOICES[1]
-            data = api.dispatch("save",data)
-            self.assertEqual(synthesis.take_groups(data, [0,1]), [[0],[1]])
+            data = api.dispatch("save", data)
+            self.assertEqual(synthesis.take_groups(data, [0, 1]), [[0], [1]])
             with self.assertRaises(ValueError):
-                api.dispatch("enqueue",dict(data, group=[0,1]))
+                api.dispatch("enqueue", dict(data, group=[0, 1]))
 
     def test_continuous_cancel(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
+
         start, release = Event(), Event()
+
         def fake(*args):
             start.set()
             release.wait(5)
-        with tempfile.TemporaryDirectory() as root, patch.object(settings, "OUT", Path(root)), patch.object(settings, "WINDOWS", True), patch.object(synthesis, "render", fake):
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(settings, "OUT", Path(root)),
+            patch.object(settings, "WINDOWS", True),
+            patch.object(synthesis, "render", fake),
+        ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             data = projects.open_chapter(args)
-            with ThreadPoolExecutor(1) as pool, patch.object(runtime, "background", pool):
+            with (
+                ThreadPoolExecutor(1) as pool,
+                patch.object(runtime, "background", pool),
+            ):
                 try:
-                    pending = api.dispatch("enqueue", dict(data, group=[0,1]))
+                    pending = api.dispatch("enqueue", dict(data, group=[0, 1]))
                     self.assertTrue(start.wait(3))
-                    api.dispatch("cancel",dict(pending,index=1))
-                    self.assertEqual(runtime.snapshot()[data["id"]]["jobs"], {0:"cancelled",1:"cancelled"})
+                    api.dispatch("cancel", dict(pending, index=1))
+                    self.assertEqual(
+                        runtime.snapshot()[data["id"]]["jobs"],
+                        {0: "cancelled", 1: "cancelled"},
+                    )
                 finally:
                     release.set()
             self.assertFalse(projects.open_chapter(args)["active"])
 
     def test_worker_metrics(self):
         from unittest.mock import Mock
+
         pool = Mock()
-        pool.submit.return_value.result.return_value = dict(gpu=1, pid=47, audio=10, elapsed=20, peak=3800, rtf=2)
+        pool.submit.return_value.result.return_value = dict(
+            gpu=1, pid=47, audio=10, elapsed=20, peak=3800, rtf=2
+        )
         with patch.object(runtime, "worker_stats", {}):
             synthesis.gpu_synthesis(pool, "Тест", Path("test.wav"), "Ryan")
             stats = api.dispatch("runtime", {})["workers"]

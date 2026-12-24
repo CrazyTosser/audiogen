@@ -39,11 +39,15 @@ def alternatives(path):
 
 
 def clear_audio(folder, slot=None, keep=None):
-    for manifest in folder.glob("*.takes.json" if slot is None else f"{slot}-*.takes.json"):
+    for manifest in folder.glob(
+        "*.takes.json" if slot is None else f"{slot}-*.takes.json"
+    ):
         manifest.unlink()
     removed = 0
     for path in folder.glob("*.wav" if slot is None else f"{slot}-*.wav"):
-        if path == keep or not re.fullmatch(r"(chapter|assembly|[0-9]+-[a-f0-9]{20})[.]wav", path.name):
+        if path == keep or not re.fullmatch(
+            r"(chapter|assembly|[0-9]+-[a-f0-9]{20})[.]wav", path.name
+        ):
             continue
         path.unlink()
         removed += 1
@@ -51,26 +55,46 @@ def clear_audio(folder, slot=None, keep=None):
 
 
 def view(folder, state):
-    rows = [dict(row, audio=path.name if path.exists() else None, takes=list(takes),
-                 takeInfo=takes if isinstance(takes, dict) else {})
-            for i, row in enumerate(state["rows"]) for path in [recording(folder, i, row)]
-            for takes in [alternatives(path)]]
-    public = {k: v for k, v in state.items() if k != "checkpoint" and not k.startswith("_")}
+    rows = [
+        dict(
+            row,
+            audio=path.name if path.exists() else None,
+            takes=list(takes),
+            takeInfo=takes if isinstance(takes, dict) else {},
+        )
+        for i, row in enumerate(state["rows"])
+        for path in [recording(folder, i, row)]
+        for takes in [alternatives(path)]
+    ]
+    public = {
+        k: v for k, v in state.items() if k != "checkpoint" and not k.startswith("_")
+    }
     rules = dictionaries(state["book"])
-    return dict(public, lexicons=rules, accents=list(rules["book"]["stress"].values()), saved="checkpoint" in state, rows=rows, id=folder.name, active=folder.name in runtime.busy, jobs=runtime.progress.get(folder.name, {}).copy(),
-                error=runtime.errors.get(folder.name), compiled=(folder / "chapter.wav").exists())
+    return dict(
+        public,
+        lexicons=rules,
+        accents=list(rules["book"]["stress"].values()),
+        saved="checkpoint" in state,
+        rows=rows,
+        id=folder.name,
+        active=folder.name in runtime.busy,
+        jobs=runtime.progress.get(folder.name, {}).copy(),
+        error=runtime.errors.get(folder.name),
+        compiled=(folder / "chapter.wav").exists(),
+    )
 
 
 def open_chapter(data):
     book = books()[data["book"]]
     voice = data["voice"]
     n = data["chapter"]
-    if voice not in settings.VOICES or type(n) != int or n < 1:
+    if voice not in settings.VOICES or type(n) is not int or n < 1:
         raise ValueError("Неверная глава или голос")
     rules = dictionary(book.with_suffix(".json"))
     raw = book.read_bytes()
-    return chapter_state(book, voice, n, rules, sha256(raw),
-                         lambda: normalized_rows(book, raw, rules, n))
+    return chapter_state(
+        book, voice, n, rules, sha256(raw), lambda: normalized_rows(book, raw, rules, n)
+    )
 
 
 def project_key(book, voice, n, rules, digest):
@@ -79,7 +103,9 @@ def project_key(book, voice, n, rules, digest):
     legacy = hasher.hexdigest()[:24]
     # Keep existing projects accessible only to their original book.
     folder = settings.OUT / legacy
-    if (folder / "state.json").exists() and load(folder).get("book", book.name) == book.name:
+    if (folder / "state.json").exists() and load(folder).get(
+        "book", book.name
+    ) == book.name:
         return legacy
     hasher.update(b"\0" + book.name.encode())
     return hasher.hexdigest()[:24]

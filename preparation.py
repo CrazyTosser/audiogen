@@ -9,10 +9,23 @@ from pymorphy3 import MorphAnalyzer
 from razdel import sentenize
 
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
-UNITS = dict(zip("кг км см мм м % ₽ мин ч л".split(),
-                 "килограмм километр сантиметр миллиметр метр процент рубль минута час литр".split()))
-CASES = {"до": "g", "от": "g", "около": "g", "без": "g", "после": "g",
-         "к": "d", "между": "i", "перед": "i", "при": "p"}
+UNITS = dict(
+    zip(
+        "кг км см мм м % ₽ мин ч л".split(),
+        "килограмм километр сантиметр миллиметр метр процент рубль минута час литр".split(),
+    )
+)
+CASES = {
+    "до": "g",
+    "от": "g",
+    "около": "g",
+    "без": "g",
+    "после": "g",
+    "к": "d",
+    "между": "i",
+    "перед": "i",
+    "при": "p",
+}
 TAGS = dict(n="nomn", g="gent", d="datv", i="ablt", p="loct")
 
 
@@ -27,17 +40,30 @@ def restore(word):
     if len(variants) == 1:
         fixed = variants.pop()
         if "ё" in fixed and fixed.replace("ё", "е") == word.lower():
-            return fixed.upper() if word.isupper() else fixed.capitalize() if word.istitle() else fixed
+            return (
+                fixed.upper()
+                if word.isupper()
+                else fixed.capitalize()
+                if word.istitle()
+                else fixed
+            )
     return word
 
 
 def say(n, case="n", gender="m", ordinal=False):
-    return num2words(n.replace(",", ".") if isinstance(n, str) else n, lang="ru", case=case, gender=gender,
-                     to="ordinal" if ordinal else "cardinal")
+    return num2words(
+        n.replace(",", ".") if isinstance(n, str) else n,
+        lang="ru",
+        case=case,
+        gender=gender,
+        to="ordinal" if ordinal else "cardinal",
+    )
 
 
 def measure(value, unit, case="n"):
-    noun = next(p for p in morph().parse(unit) if p.tag.POS == "NOUN" and p.normal_form == unit)
+    noun = next(
+        p for p in morph().parse(unit) if p.tag.POS == "NOUN" and p.normal_form == unit
+    )
     gender = "f" if noun.tag.gender == "femn" else "m"
     if "," in str(value) or "." in str(value):
         tags = {"gent", "sing"}
@@ -64,7 +90,7 @@ def calendar(m):
         date(year, month, d)
     except ValueError:
         return m[0]
-    return f"{say(d, 'g', ordinal=True)} {MONTHS[month-1]} {say(year, 'g', ordinal=True)} года"
+    return f"{say(d, 'g', ordinal=True)} {MONTHS[month - 1]} {say(year, 'g', ordinal=True)} года"
 
 
 def clock(m):
@@ -73,7 +99,7 @@ def clock(m):
 
 
 def context(m):
-    prev = re.search(r"(\w+) $", m.string[:m.start()])
+    prev = re.search(r"(\w+) $", m.string[: m.start()])
     return prev[1].lower() if prev else ""
 
 
@@ -84,17 +110,27 @@ def quantity(m):
         phrase = measure(value, "метр", case)
         prefix, noun = phrase.rsplit(" ", 1)
         adjective = "квадратный" if unit == "м²" else "кубический"
-        tags = {"gent", "plur"} if noun in ("метра", "метров") else {TAGS[case], "sing" if noun in ("метр","метру","метром","метре") else "plur", "masc"}
+        tags = (
+            {"gent", "plur"}
+            if noun in ("метра", "метров")
+            else {
+                TAGS[case],
+                "sing" if noun in ("метр", "метру", "метром", "метре") else "plur",
+                "masc",
+            }
+        )
         if "plur" in tags:
             tags.discard("masc")
         if "." in value or "," in value:
             tags = {"gent", "sing", "masc"}
-        return prefix + " " + morph().parse(adjective)[0].inflect(tags).word + " " + noun
+        return (
+            prefix + " " + morph().parse(adjective)[0].inflect(tags).word + " " + noun
+        )
     if unit:
         return measure(value, UNITS[unit], case)
     if value.startswith("0") and len(value) > 1 and value[1].isdigit():
         return " ".join(say(int(x)) for x in value if x.isdigit())
-    following = re.match(r" ([а-яё]+)", m.string[m.end():], re.I)
+    following = re.match(r" ([а-яё]+)", m.string[m.end() :], re.I)
     gender = "m"
     if following:
         noun = morph().parse(following[1])[0]
@@ -107,9 +143,15 @@ def roman(numeral):
     if numeral.isdigit():
         n = int(numeral)
     else:
-        if not re.fullmatch(r"L?X{0,3}(?:IX|IV|V?I{0,3})|XL(?:IX|IV|V?I{0,3})", numeral):
+        if not re.fullmatch(
+            r"L?X{0,3}(?:IX|IV|V?I{0,3})|XL(?:IX|IV|V?I{0,3})", numeral
+        ):
             return None
-        n = sum({"I":1,"V":5,"X":10,"L":50}[c] for c in numeral) - 2*len(re.findall("I[VX]", numeral)) - 20*numeral.count("XL")
+        n = (
+            sum({"I": 1, "V": 5, "X": 10, "L": 50}[c] for c in numeral)
+            - 2 * len(re.findall("I[VX]", numeral))
+            - 20 * numeral.count("XL")
+        )
     return n
 
 
@@ -118,52 +160,131 @@ def heading(m):
     n = roman(numeral)
     if not n:
         return m[0]
-    return name + " " + say(n, gender="m" if name.lower() in ("том","раздел") else "f", ordinal=True)
+    return (
+        name
+        + " "
+        + say(n, gender="m" if name.lower() in ("том", "раздел") else "f", ordinal=True)
+    )
 
 
 def normalize(line):
     s = unicodedata.normalize("NFC", line).replace("\u00ad", "").replace("\u200b", "")
     s = " ".join(s.split()).replace("...", "…")
-    for pattern, replacement in [(r"т\.\s*е\.", "то есть"), (r"т\.\s*к\.", "так как"),
-                                 (r"и т\.\s*д\.", "и так далее"), (r"и т\.\s*п\.", "и тому подобное"),
-                                 (r"т\.\s*н\.", "так называемый"), (r"напр\.", "например")]:
-        s = re.sub(r"\b" + pattern, lambda m: replacement + ("." if m.end()==len(s) else ""), s, flags=re.I)
+    for pattern, replacement in [
+        (r"т\.\s*е\.", "то есть"),
+        (r"т\.\s*к\.", "так как"),
+        (r"и т\.\s*д\.", "и так далее"),
+        (r"и т\.\s*п\.", "и тому подобное"),
+        (r"т\.\s*н\.", "так называемый"),
+        (r"напр\.", "например"),
+    ]:
+        s = re.sub(
+            r"\b" + pattern,
+            lambda m: replacement + ("." if m.end() == len(s) else ""),
+            s,
+            flags=re.I,
+        )
     s = re.sub(r"№\s*(?=\d)", "номер ", s)
-    s = re.sub(r"\b((?i:глава|часть|том|раздел|книга)) ([IVXL]+|[1-9]\d{0,3})\b(?!-)", heading, s)
+    s = re.sub(
+        r"\b((?i:глава|часть|том|раздел|книга)) ([IVXL]+|[1-9]\d{0,3})\b(?!-)",
+        heading,
+        s,
+    )
     s = re.sub(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b(?: г\.)?", calendar, s)
     s = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b(?!:)", clock, s)
-    s = re.sub(r"\b(0?[1-9]|[12]\d|3[01]) (?=" + "|".join(MONTHS) + r")",
-               lambda m: say(int(m[1]), "g", ordinal=True) + " ", s)
-    s = re.sub(r"\b([IVXL]+) (век|века|веке|веку|веком)\b",
-               lambda m: say(roman(m[1]), {"век":"n","века":"g","веке":"p","веку":"d","веком":"i"}[m[2]],
-                             ordinal=True) + " " + m[2] if roman(m[1]) else m[0], s)
-    s = re.sub(r"\b(\d{1,6})[-–](\d{1,6})\s*(кг|км|см|мм|м|%|₽|мин|ч|л)(?!\w)",
-               lambda m: "от " + say(int(m[1]), "g") + " до " + measure(m[2], UNITS[m[3]], "g"), s)
-    s = re.sub(r"(?<=\d)\s*руб\.", lambda m: " ₽" + ("." if m.end()==len(s) else ""), s)
-    s = re.sub(r"\b([1-9]\d{3}) (году|года|год|г\.(?!\w))", lambda m:
-               say(int(m[1]), {"году":"p","года":"g","год":"n"}.get(m[2], "p" if context(m)=="в" else "n"), ordinal=True)
-               + " " + ("году" if context(m)=="в" else "год" if m[2]=="г." else m[2]), s)
-    s = re.sub(r"\b([1-9]\d{0,5})-(го|му|й|я|е|м)\b", lambda m:
-               say(int(m[1]), {"го":"g","му":"d","м":"p"}.get(m[2],"n"),
-                   {"я":"f","е":"n"}.get(m[2],"m"), True), s)
-    s = re.sub(r"(?<!\w)([1-9]\d{0,2}(?: \d{3})+)\b", lambda m:m[0].replace(" ",""), s)
+    s = re.sub(
+        r"\b(0?[1-9]|[12]\d|3[01]) (?=" + "|".join(MONTHS) + r")",
+        lambda m: say(int(m[1]), "g", ordinal=True) + " ",
+        s,
+    )
+    s = re.sub(
+        r"\b([IVXL]+) (век|века|веке|веку|веком)\b",
+        lambda m: (
+            say(
+                roman(m[1]),
+                {"век": "n", "века": "g", "веке": "p", "веку": "d", "веком": "i"}[m[2]],
+                ordinal=True,
+            )
+            + " "
+            + m[2]
+            if roman(m[1])
+            else m[0]
+        ),
+        s,
+    )
+    s = re.sub(
+        r"\b(\d{1,6})[-–](\d{1,6})\s*(кг|км|см|мм|м|%|₽|мин|ч|л)(?!\w)",
+        lambda m: (
+            "от " + say(int(m[1]), "g") + " до " + measure(m[2], UNITS[m[3]], "g")
+        ),
+        s,
+    )
+    s = re.sub(
+        r"(?<=\d)\s*руб\.", lambda m: " ₽" + ("." if m.end() == len(s) else ""), s
+    )
+    s = re.sub(
+        r"\b([1-9]\d{3}) (году|года|год|г\.(?!\w))",
+        lambda m: (
+            say(
+                int(m[1]),
+                {"году": "p", "года": "g", "год": "n"}.get(
+                    m[2], "p" if context(m) == "в" else "n"
+                ),
+                ordinal=True,
+            )
+            + " "
+            + ("году" if context(m) == "в" else "год" if m[2] == "г." else m[2])
+        ),
+        s,
+    )
+    s = re.sub(
+        r"\b([1-9]\d{0,5})-(го|му|й|я|е|м)\b",
+        lambda m: say(
+            int(m[1]),
+            {"го": "g", "му": "d", "м": "p"}.get(m[2], "n"),
+            {"я": "f", "е": "n"}.get(m[2], "m"),
+            True,
+        ),
+        s,
+    )
+    s = re.sub(
+        r"(?<!\w)([1-9]\d{0,2}(?: \d{3})+)\b", lambda m: m[0].replace(" ", ""), s
+    )
     s = re.sub(r"(?<!\w)[−-](?=\d)", "минус ", s)
-    s = re.sub(r"(?<!\w)(?<!\d[.,:/–-])(?<!-)(\d{1,12}(?:[.,]\d{1,6})?)(?:\s*(" +
-               "м²|м³|" + "|".join(UNITS) + r"))?(?![\w-]|[.,:/–]\d)", quantity, s)
-    return re.sub(r"[А-Яа-яЁё]+", lambda m: restore(m[0]) if "е" in m[0].lower() else m[0], s)
+    s = re.sub(
+        r"(?<!\w)(?<!\d[.,:/–-])(?<!-)(\d{1,12}(?:[.,]\d{1,6})?)(?:\s*("
+        + "м²|м³|"
+        + "|".join(UNITS)
+        + r"))?(?![\w-]|[.,:/–]\d)",
+        quantity,
+        s,
+    )
+    return re.sub(
+        r"[А-Яа-яЁё]+", lambda m: restore(m[0]) if "е" in m[0].lower() else m[0], s
+    )
 
 
 def dictionary(path):
     if not path.exists():
         return {}
     data = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(data, dict) or not all(k.strip() and isinstance(v,str) and v.strip() for k,v in data.items()):
+    if not isinstance(data, dict) or not all(
+        k.strip() and isinstance(v, str) and v.strip() for k, v in data.items()
+    ):
         raise ValueError(f"Нужен словарь непустых строк в {path}")
     return data
 
 
 def split(lines, rules=None, limit=240):
-    pattern = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(rules, key=len, reverse=True))) + r")(?!\w)") if rules else None
+    pattern = (
+        re.compile(
+            r"(?<!\w)(?:"
+            + "|".join(map(re.escape, sorted(rules, key=len, reverse=True)))
+            + r")(?!\w)"
+        )
+        if rules
+        else None
+    )
     for line in lines:
         if pattern:
             line = pattern.sub(lambda m: rules[m[0]], line)
@@ -174,8 +295,12 @@ def split(lines, rules=None, limit=240):
                 yield current
                 current = ""
             while len(text) > limit:
-                window = text[:limit+1]
-                breaks = [m.start() for m in re.finditer(r"(?<=[,;:—])\s|\s(?=— )", window) if m.start() >= limit//3]
+                window = text[: limit + 1]
+                breaks = [
+                    m.start()
+                    for m in re.finditer(r"(?<=[,;:—])\s|\s(?=— )", window)
+                    if m.start() >= limit // 3
+                ]
                 cut = breaks[-1] if breaks else window.rfind(" ")
                 if cut < 1:
                     raise ValueError(f"Слишком длинное слово: {text[:40]}")
@@ -184,5 +309,3 @@ def split(lines, rules=None, limit=240):
             current = (current + " " + text).strip()
         if current:
             yield current
-
-

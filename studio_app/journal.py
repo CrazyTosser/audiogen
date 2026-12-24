@@ -1,4 +1,5 @@
 """Durable chapter jobs. All mutations run under runtime.lock."""
+
 import time
 
 from .projects import recording
@@ -25,9 +26,18 @@ def append(folder, state, groups, strict, previous):
         for i in group:
             path = target(folder, state, i, takes)
             items[str(i)] = [path.name, stamp(path)]
-    job = dict(order=time.time_ns(), token=state["version"], strict=strict,
-               options={k: state[k] for k in ("_engine", "_profile", "_takes", "_mixed") if k in state},
-               groups=groups, items=items)
+    job = dict(
+        order=time.time_ns(),
+        token=state["version"],
+        strict=strict,
+        options={
+            k: state[k]
+            for k in ("_engine", "_profile", "_takes", "_mixed")
+            if k in state
+        },
+        groups=groups,
+        items=items,
+    )
     journal = dict(previous or {"skip": False, "jobs": []})
     journal["jobs"] = [*journal["jobs"], job]
     write(folder, journal)
@@ -40,15 +50,29 @@ def checkpoint(folder, batch, progress):
         return
     jobs = []
     for job in journal["jobs"]:
+
         def pending(i):
-            return batch["tokens"].get(i) == job["token"] and progress[i] in ("queued", "running")
+            return batch["tokens"].get(i) == job["token"] and progress[i] in (
+                "queued",
+                "running",
+            )
+
         groups = [[i for i in group if pending(i)] for group in job["groups"]]
         groups = [g for g in groups if g]
         if groups:
-            jobs.append(dict(job, groups=groups,
-                             items={str(i): job["items"][str(i)] for g in groups for i in g}))
-    updated = dict(jobs=jobs, skip=batch["cancelled"] or any(
-        status in ("failed", "cancelled") for status in progress.values()) or batch.get("skip", False))
+            jobs.append(
+                dict(
+                    job,
+                    groups=groups,
+                    items={str(i): job["items"][str(i)] for g in groups for i in g},
+                )
+            )
+    updated = dict(
+        jobs=jobs,
+        skip=batch["cancelled"]
+        or any(status in ("failed", "cancelled") for status in progress.values())
+        or batch.get("skip", False),
+    )
     if updated != journal:
         write(folder, updated)
         batch["journal"] = updated

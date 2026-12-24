@@ -1,4 +1,5 @@
 """One serial model worker per GPU. SDPA requests may contain a static pair."""
+
 import threading
 from concurrent.futures import Future
 
@@ -7,17 +8,26 @@ import neural
 
 def generator(index, engine):
     import torch
+
     torch.cuda.set_device(index)
     torch.set_num_threads(2)
     if engine == "faster":
         from faster_qwen3_tts import FasterQwen3TTS
+
         neural.gpu_index = index
-        fast = FasterQwen3TTS.from_pretrained(str(neural.WEIGHTS), device=f"cuda:{index}",
-            dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True)
+        fast = FasterQwen3TTS.from_pretrained(
+            str(neural.WEIGHTS),
+            device=f"cuda:{index}",
+            dtype=torch.bfloat16,
+            attn_implementation="sdpa",
+            local_files_only=True,
+        )
 
         def generate(**options):
-            return fast.generate_custom_voice(**{k: v for k, v in options.items()
-                                                 if not k.startswith("subtalker_")})
+            return fast.generate_custom_voice(
+                **{k: v for k, v in options.items() if not k.startswith("subtalker_")}
+            )
+
         return generate
 
     neural.initialize(index, attention="sdpa")
@@ -91,7 +101,9 @@ class Card:
         parent, child = ctx.Pipe()
         self.free = [Lane(self, parent)]
         self.engine = engine
-        self.process = ctx.Process(target=serve, args=(self.index, engine, child), daemon=True)
+        self.process = ctx.Process(
+            target=serve, args=(self.index, engine, child), daemon=True
+        )
         self.process.start()
         child.close()
 
@@ -104,8 +116,12 @@ class Devices:
     def get(self, engine):
         with self.changed:
             while True:
-                for card in sorted(self.cards, key=lambda c: (c.used, c.engine != engine)):
-                    if not card.used and (card.engine != engine or not card.process.is_alive()):
+                for card in sorted(
+                    self.cards, key=lambda c: (c.used, c.engine != engine)
+                ):
+                    if not card.used and (
+                        card.engine != engine or not card.process.is_alive()
+                    ):
                         card.start(engine)
                     if card.engine == engine and card.free and card.process.is_alive():
                         card.used += 1

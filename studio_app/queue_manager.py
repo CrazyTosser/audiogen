@@ -8,15 +8,27 @@ from .synthesis import live, run_take, static_groups, take_groups, work_units
 from neural import log
 
 
-def queue_fragments(folder, state, index, group, continuous, *, restored=None, saved=None):
+def queue_fragments(
+    folder, state, index, group, continuous, *, restored=None, saved=None
+):
     """Register a run under runtime.lock before dispatching its tasks."""
     key = folder.name
     rows = state["rows"]
     paths = [recording(folder, i, row) for i, row in enumerate(rows)]
     if restored is None:
-        selected = group or [i for i, path in enumerate(paths)
-                    if i == index or (index is None and not path.exists() and not alternatives(path))]
-        groups = [group] if group else (take_groups(state, selected) if continuous else [[i] for i in selected])
+        selected = group or [
+            i
+            for i, path in enumerate(paths)
+            if i == index
+            or (index is None and not path.exists() and not alternatives(path))
+        ]
+        groups = (
+            [group]
+            if group
+            else (
+                take_groups(state, selected) if continuous else [[i] for i in selected]
+            )
+        )
         previous = runtime.batches.get(key, {}).get("journal")
         saved = journal.append(folder, state, groups, bool(group), previous)
     else:
@@ -27,15 +39,32 @@ def queue_fragments(folder, state, index, group, continuous, *, restored=None, s
         runtime.begin_run()
     runtime.busy.add(key)
     runtime.pending_runs[key] = runtime.pending_runs.get(key, 0) + 1
-    batch = runtime.batches.setdefault(key, dict(book=state["book"], chapter=state["chapter"],
-                                        voice=state["voice"], version=state["version"], texts={}, audio={}, tokens={}, speakers={}, groups=[], cancelled=False))
-    batch.setdefault("units", {}).update({
-        i: work_units(rows[i].get("spoken", rows[i]["text"])) * state.get("_takes", 1)
-        for i in selected})
+    batch = runtime.batches.setdefault(
+        key,
+        dict(
+            book=state["book"],
+            chapter=state["chapter"],
+            voice=state["voice"],
+            version=state["version"],
+            texts={},
+            audio={},
+            tokens={},
+            speakers={},
+            groups=[],
+            cancelled=False,
+        ),
+    )
+    batch.setdefault("units", {}).update(
+        {
+            i: work_units(rows[i].get("spoken", rows[i]["text"]))
+            * state.get("_takes", 1)
+            for i in selected
+        }
+    )
     batch["journal"] = saved
     batch["groups"].extend(g for g in groups if len(g) > 1)
     for i in selected:
-        log.debug("job.queued id=%s run=%d fragment=%d", key, state["version"], i+1)
+        log.debug("job.queued id=%s run=%d fragment=%d", key, state["version"], i + 1)
     batch["tokens"].update(dict.fromkeys(selected, state["version"]))
     failures = batch.setdefault("failures", {})
     for i in selected:
@@ -46,8 +75,18 @@ def queue_fragments(folder, state, index, group, continuous, *, restored=None, s
         runtime.errors[key] = next(iter(failures.values()))
     else:
         runtime.errors.pop(key, None)
-    log.debug("queue.add book=%s chapter=%d id=%s run=%d voice=%s fragments=%d", state["book"], state["chapter"], key, state["version"], state["voice"], len(selected))
-    batch["speakers"].update({i: rows[i].get("speaker") or state["voice"] for i in selected})
+    log.debug(
+        "queue.add book=%s chapter=%d id=%s run=%d voice=%s fragments=%d",
+        state["book"],
+        state["chapter"],
+        key,
+        state["version"],
+        state["voice"],
+        len(selected),
+    )
+    batch["speakers"].update(
+        {i: rows[i].get("speaker") or state["voice"] for i in selected}
+    )
     batch["audio"].update({i: paths[i].name for i in selected})
     batch["texts"].update({i: rows[i]["text"][:85] for i in selected})
     notify_queue()
@@ -61,7 +100,10 @@ def cancel(key, data):
     index = data.get("index")
     if index is None:
         targets = list(runtime.progress[key])
-    elif type(index) is int and runtime.progress[key].get(index) in ("queued", "running"):
+    elif type(index) is int and runtime.progress[key].get(index) in (
+        "queued",
+        "running",
+    ):
         targets = next((g for g in batch["groups"] if index in g), [index])
     else:
         raise ValueError("Фрагмент уже не в очереди.")
@@ -71,7 +113,12 @@ def cancel(key, data):
         batch["cancelled"] = True
     for i in targets:
         if runtime.progress[key][i] in ("queued", "running"):
-            log.debug("job.cancel id=%s fragment=%d previous=%s", key, i+1, runtime.progress[key][i])
+            log.debug(
+                "job.cancel id=%s fragment=%d previous=%s",
+                key,
+                i + 1,
+                runtime.progress[key][i],
+            )
             runtime.progress[key][i] = "cancelled"
     try:
         journal.checkpoint(settings.OUT / key, batch, runtime.progress[key])
@@ -79,7 +126,9 @@ def cancel(key, data):
         runtime.progress[key] = before
         batch["cancelled"] = was_cancelled
         raise
-    log.debug("cancel.accepted id=%s scope=%s", key, "chapter" if index is None else index+1)
+    log.debug(
+        "cancel.accepted id=%s scope=%s", key, "chapter" if index is None else index + 1
+    )
     notify_queue()
     return {"ok": True}
 
@@ -89,7 +138,10 @@ def process_chapter(folder, state, groups, strict):
     try:
         groups = static_groups(state, groups)
         with ThreadPoolExecutor(2) as executor:
-            jobs = [executor.submit(run_take, folder, state, group, strict) for group in groups]
+            jobs = [
+                executor.submit(run_take, folder, state, group, strict)
+                for group in groups
+            ]
             # Task failures are recorded by run_take against the original token.
         for job in jobs:
             job.result()
@@ -114,7 +166,12 @@ def finish_chapter(folder):
         rows = load(folder)["rows"]
         paths = [recording(folder, i, row) for i, row in enumerate(rows)]
         with runtime.lock:
-            skip = runtime.batches[key].get("skip") or key in runtime.errors or runtime.batches[key]["cancelled"] or "cancelled" in runtime.progress[key].values()
+            skip = (
+                runtime.batches[key].get("skip")
+                or key in runtime.errors
+                or runtime.batches[key]["cancelled"]
+                or "cancelled" in runtime.progress[key].values()
+            )
         if not skip and all(p.exists() for p in paths):
             target = folder / "assembly.wav"
             neural.join(paths, target, [r["gap"] for r in rows])
@@ -122,7 +179,9 @@ def finish_chapter(folder):
                 if not runtime.batches[key]["cancelled"]:
                     target.replace(folder / "chapter.wav")
                 target.unlink(missing_ok=True)
-        log.debug("chapter.finish id=%s compiled=%s", key, (folder / "chapter.wav").exists())
+        log.debug(
+            "chapter.finish id=%s compiled=%s", key, (folder / "chapter.wav").exists()
+        )
     except Exception as exc:
         log.exception("chapter.failed id=%s", key)
         with runtime.lock:
@@ -161,25 +220,48 @@ def restore_queue():
                         queue_store.remove(folder)
                         continue
                     # All results were published but chapter assembly may have been interrupted.
-                    jobs = [dict(order=0, options={}, token=state["version"], groups=[], strict=False)]
+                    jobs = [
+                        dict(
+                            order=0,
+                            options={},
+                            token=state["version"],
+                            groups=[],
+                            strict=False,
+                        )
+                    ]
                 else:
                     jobs = saved["jobs"]
                 for job in jobs:
                     snapshot = dict(state, **job["options"], version=job["token"])
-                    groups = queue_fragments(folder, snapshot, None, None, False,
-                                             restored=job["groups"], saved=saved)
+                    groups = queue_fragments(
+                        folder,
+                        snapshot,
+                        None,
+                        None,
+                        False,
+                        restored=job["groups"],
+                        saved=saved,
+                    )
                     batch = runtime.batches[key]
                     batch.update(version=state["version"], skip=saved["skip"])
-                    tasks.append((job["order"], folder, snapshot, groups, job["strict"]))
-                log.info("queue.restored id=%s chapter=%s fragments=%d", key, state["chapter"],
-                         len(runtime.progress[key]))
+                    tasks.append(
+                        (job["order"], folder, snapshot, groups, job["strict"])
+                    )
+                log.info(
+                    "queue.restored id=%s chapter=%s fragments=%d",
+                    key,
+                    state["chapter"],
+                    len(runtime.progress[key]),
+                )
             except Exception:
                 del tasks[start:]
                 runtime.progress.pop(key, None)
                 runtime.batches.pop(key, None)
                 runtime.pending_runs.pop(key, None)
                 runtime.busy.discard(key)
-                runtime.errors[key] = "Не удалось восстановить очередь главы. Проверьте журнал студии."
+                runtime.errors[key] = (
+                    "Не удалось восстановить очередь главы. Проверьте журнал студии."
+                )
                 log.exception("queue.restore.failed id=%s", key)
         for _, folder, state, groups, strict in sorted(tasks, key=lambda task: task[0]):
             runtime.background.submit(process_chapter, folder, state, groups, strict)

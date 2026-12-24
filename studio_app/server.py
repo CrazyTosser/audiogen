@@ -41,14 +41,32 @@ ASSETS = {
 
 def export_mp3(source, target, state):
     from imageio_ffmpeg import get_ffmpeg_exe
+
     log.debug("mp3.start id=%s", source.parent.name)
-    subprocess.run([
-        get_ffmpeg_exe(), "-nostdin", "-loglevel", "error", "-i", str(source),
-        "-vn", "-c:a", "libmp3lame", "-b:a", "128k",
-        "-metadata", f"album={Path(state['book']).stem}",
-        "-metadata", f"title=Глава {state['chapter']}",
-        "-metadata", f"track={state['chapter']}", str(target)
-    ], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    subprocess.run(
+        [
+            get_ffmpeg_exe(),
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-i",
+            str(source),
+            "-vn",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            "-metadata",
+            f"album={Path(state['book']).stem}",
+            "-metadata",
+            f"title=Глава {state['chapter']}",
+            "-metadata",
+            f"track={state['chapter']}",
+            str(target),
+        ],
+        check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     log.debug("mp3.done id=%s bytes=%d", source.parent.name, target.stat().st_size)
 
 
@@ -80,7 +98,9 @@ class Handler(BaseHTTPRequestHandler):
     def stream_progress(self):
         self.close_connection = True
         host = self.headers.get("Host")
-        ws = ServerProtocol(origins=[None, f"http://{host}", f"https://{host}"], max_size=1024)
+        ws = ServerProtocol(
+            origins=[None, f"http://{host}", f"https://{host}"], max_size=1024
+        )
         headers = "".join(f"{k}: {v}\r\n" for k, v in self.headers.raw_items())
         ws.receive_data(self.raw_requestline + headers.encode("latin1") + b"\r\n")
         events = ws.events_received()
@@ -107,7 +127,9 @@ class Handler(BaseHTTPRequestHandler):
                 changed = True
                 while ws.state == OPEN:
                     if changed:
-                        ws.send_text(json.dumps(snapshot(), ensure_ascii=False).encode())
+                        ws.send_text(
+                            json.dumps(snapshot(), ensure_ascii=False).encode()
+                        )
                         flush()
                     ready, _, _ = select.select([conn, reader], [], [], 25)
                     changed = reader in ready
@@ -148,14 +170,19 @@ class Handler(BaseHTTPRequestHandler):
                 export_mp3(source, target, state)
             except (OSError, RuntimeError, subprocess.SubprocessError, ImportError):
                 log.exception("mp3.failed id=%s", folder.name)
-                return self.send("Не удалось создать MP3. Проверьте FFmpeg и журнал студии.".encode(),
-                                 "text/plain; charset=utf-8", 500)
+                return self.send(
+                    "Не удалось создать MP3. Проверьте FFmpeg и журнал студии.".encode(),
+                    "text/plain; charset=utf-8",
+                    500,
+                )
             name = f"{Path(state['book']).stem} - {state['chapter']:03d} - {state['voice']}.mp3"
             with target.open("rb") as stream:
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/mpeg")
-                self.send_header("Content-Disposition",
-                                 f"attachment; filename=chapter.mp3; filename*=UTF-8''{quote(name)}")
+                self.send_header(
+                    "Content-Disposition",
+                    f"attachment; filename=chapter.mp3; filename*=UTF-8''{quote(name)}",
+                )
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(target.stat().st_size))
                 self.end_headers()
@@ -194,7 +221,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         try:
-            result = import_book(unquote(self.headers.get("X-Book-Name", "")), raw, emit)
+            result = import_book(
+                unquote(self.headers.get("X-Book-Name", "")), raw, emit
+            )
             emit(dict(result=result))
         except Exception as exc:
             emit(dict(error=str(exc) or type(exc).__name__))
@@ -204,8 +233,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(405)
         upload = self.path == "/upload"
         lengths = self.headers.get_all("Content-Length", [])
-        if (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,18}", lengths[0])
-                or "Transfer-Encoding" in self.headers):
+        if (
+            len(lengths) != 1
+            or not re.fullmatch(r"[0-9]{1,18}", lengths[0])
+            or "Transfer-Encoding" in self.headers
+        ):
             return self.send_error(400)
         size = int(lengths[0])
         if size > (MAX_BOOK if upload else 8000000):
@@ -225,5 +257,9 @@ class Handler(BaseHTTPRequestHandler):
             result = dispatch(self.path[1:], json.loads(raw))
         except Exception as exc:
             traceback.print_exc()
-            return self.send(json.dumps(str(exc) or type(exc).__name__).encode(), "application/json", 400)
+            return self.send(
+                json.dumps(str(exc) or type(exc).__name__).encode(),
+                "application/json",
+                400,
+            )
         self.send(json.dumps(result, ensure_ascii=False).encode(), "application/json")

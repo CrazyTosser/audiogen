@@ -51,9 +51,20 @@ def render(lines, target, voice, rate):
         chunks = textwrap.wrap("\n".join(lines), 2000, replace_whitespace=False)
         for i, chunk in enumerate(chunks):
             (tmp / f"{i:06}.txt").write_text(chunk, encoding="utf-8")
-        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                        "-File", str(Path(__file__).with_name("speak.ps1")),
-                        folder, voice, str(rate)], check=True)
+        subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(Path(__file__).with_name("speak.ps1")),
+                folder,
+                voice,
+                str(rate),
+            ],
+            check=True,
+        )
         with wave.open(str(tmp / "chapter.wav"), "wb") as out:
             for i in range(len(chunks)):
                 with wave.open(str(tmp / f"{i:06}.txt.wav")) as part:
@@ -75,6 +86,7 @@ def main():
         parser.error("Скорость от 0.5 до 2")
     if not args.book:
         from tkinter.filedialog import askopenfilename
+
         name = askopenfilename(filetypes=[("FictionBook", "*.fb2")])
         if not name:
             return

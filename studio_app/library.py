@@ -18,32 +18,47 @@ from prosody import fragments
 
 
 def books():
-    return {p.name: p for p in [Path("demo.fb2"), *sorted((settings.ROOT / "books").glob("*.fb2"))] if p.is_file()}
+    return {
+        p.name: p
+        for p in [Path("demo.fb2"), *sorted((settings.ROOT / "books").glob("*.fb2"))]
+        if p.is_file()
+    }
 
 
 MAX_BOOK = 64 * 1024 * 1024
 
 
 def prepared(raw, rules):
-    version = b"".join((Path(__file__).resolve().parents[1] / f).read_bytes()
-                       for f in ("audiogen.py", "preparation.py", "prosody.py"))
-    return settings.OUT / "prepared" / sha256(raw + version + repr(rules).encode()).hexdigest()
+    version = b"".join(
+        (Path(__file__).resolve().parents[1] / f).read_bytes()
+        for f in ("audiogen.py", "preparation.py", "prosody.py")
+    )
+    return (
+        settings.OUT
+        / "prepared"
+        / sha256(raw + version + repr(rules).encode()).hexdigest()
+    )
 
 
 def unpack_fb2(raw):
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            entries = [item for item in archive.infolist()
-                       if item.filename.lower().endswith(".fb2")
-                       and not item.filename.startswith("__MACOSX/")
-                       and not item.filename.split("/")[-1].startswith("._")]
+            entries = [
+                item
+                for item in archive.infolist()
+                if item.filename.lower().endswith(".fb2")
+                and not item.filename.startswith("__MACOSX/")
+                and not item.filename.split("/")[-1].startswith("._")
+            ]
             if len(entries) != 1:
                 raise ValueError("В архиве должен быть ровно один файл FB2.")
             item = entries[0]
             if item.flag_bits & 1:
                 raise ValueError("Архив с паролем не поддерживается.")
             if not 0 < item.file_size <= MAX_BOOK:
-                raise ValueError("Распакованный FB2 должен быть непустым и не больше 64 МБ.")
+                raise ValueError(
+                    "Распакованный FB2 должен быть непустым и не больше 64 МБ."
+                )
             # Never materialize paths supplied by the archive.
             with archive.open(item) as stream:
                 book = stream.read(MAX_BOOK + 1)
@@ -51,17 +66,28 @@ def unpack_fb2(raw):
                 raise ValueError("Не удалось прочитать книгу целиком.")
             log.debug("import.unpacked bytes=%d", len(book))
             return book
-    except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError, OSError) as exc:
-        raise ValueError("Архив повреждён или использует неподдерживаемое сжатие.") from exc
+    except (
+        zipfile.BadZipFile,
+        EOFError,
+        zlib.error,
+        NotImplementedError,
+        OSError,
+    ) as exc:
+        raise ValueError(
+            "Архив повреждён или использует неподдерживаемое сжатие."
+        ) from exc
 
 
 def import_book(name, raw, emit):
     zipped = name.lower().endswith(".fb2.zip")
     if zipped:
         name = name[:-4]
-    if (not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+[.]fb2', name, re.I)
-            or name.startswith(".") or len(name.encode()) > 220
-            or re.match(r"^(con|prn|aux|nul|com\d|lpt\d)\s*\.", name, re.I)):
+    if (
+        not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+[.]fb2', name, re.I)
+        or name.startswith(".")
+        or len(name.encode()) > 220
+        or re.match(r"^(con|prn|aux|nul|com\d|lpt\d)\s*\.", name, re.I)
+    ):
         raise ValueError("Выберите файл .fb2 или .fb2.zip с допустимым именем.")
     if not 0 < len(raw) <= MAX_BOOK:
         raise ValueError("Допустим непустой FB2 до 64 МБ.")
@@ -82,29 +108,49 @@ def import_book(name, raw, emit):
     library.mkdir(parents=True, exist_ok=True)
     name = name[:-4] + ".fb2"
     target = library / name
+
     def check_name():
         if target.exists() or name.casefold() in {b.casefold() for b in books()}:
-            raise ValueError("Книга с таким именем уже есть. Выберите её в списке или переименуйте файл.")
+            raise ValueError(
+                "Книга с таким именем уже есть. Выберите её в списке или переименуйте файл."
+            )
+
     check_name()
     rules = dictionary(target.with_suffix(".json"))
     cache = prepared(raw, rules)
     total = sum(map(len, sections))
     done = 0
     last = 0
+
     def tick():
         nonlocal done, last
         done += 1
-        if done == total or time.monotonic() - last >= .15:
-            emit(dict(stage="Нормализация", chapter=n, chapters=len(sections), done=done, total=total))
+        if done == total or time.monotonic() - last >= 0.15:
+            emit(
+                dict(
+                    stage="Нормализация",
+                    chapter=n,
+                    chapters=len(sections),
+                    done=done,
+                    total=total,
+                )
+            )
             last = time.monotonic()
+
     cache.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
         for n, lines in enumerate(sections, 1):
-            rows = [dict(text=t, gap=g) for t, g in fragments(lines, rules, on_line=tick)]
-            log.debug("normalize.done book=%s chapter=%d fragments=%d", name, n, len(rows))
+            rows = [
+                dict(text=t, gap=g) for t, g in fragments(lines, rules, on_line=tick)
+            ]
+            log.debug(
+                "normalize.done book=%s chapter=%d fragments=%d", name, n, len(rows)
+            )
             if not rows:
                 raise ValueError(f"Глава {n} не содержит текста для озвучки.")
-            (Path(temp) / f"{n}.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf8")
+            (Path(temp) / f"{n}.json").write_text(
+                json.dumps(rows, ensure_ascii=False), encoding="utf8"
+            )
         with runtime.lock:
             check_name()
             cache.mkdir(exist_ok=True)

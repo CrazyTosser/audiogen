@@ -13,3 +13,4 @@ __pycache__/
 *.fb2
 !/demo.fb2
 *.sqlite*
+.ruff_cache/

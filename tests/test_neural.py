@@ -9,13 +9,20 @@ import neural
 
 class Pipeline(unittest.TestCase):
     def test_local_weights(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(neural, "WEIGHTS", Path(tmp) / "qwen"):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(neural, "WEIGHTS", Path(tmp) / "qwen"),
+        ):
             with self.assertRaisesRegex(FileNotFoundError, "AUDIOGEN_MODELS_DIR"):
                 neural.check_weights()
             tokenizer = neural.WEIGHTS / "speech_tokenizer"
             tokenizer.mkdir(parents=True)
-            for name in ("config.json", "generation_config.json", "speech_tokenizer/config.json",
-                         "model.safetensors"):
+            for name in (
+                "config.json",
+                "generation_config.json",
+                "speech_tokenizer/config.json",
+                "model.safetensors",
+            ):
                 (neural.WEIGHTS / name).write_bytes(b"test")
             with self.assertRaisesRegex(FileNotFoundError, "speech_tokenizer"):
                 neural.check_weights()
@@ -25,11 +32,15 @@ class Pipeline(unittest.TestCase):
     def test_guard_retries_before_writing(self):
         import numpy as np
         from unittest.mock import MagicMock
+
         sf = MagicMock()
         text = "Город ещё спал."
-        with tempfile.TemporaryDirectory() as folder, patch.dict("sys.modules", {
-                "torch": MagicMock(), "soundfile": sf}), patch.object(
-                neural, "gpu_index", 0, create=True), patch.object(neural, "model", create=True) as model:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict("sys.modules", {"torch": MagicMock(), "soundfile": sf}),
+            patch.object(neural, "gpu_index", 0, create=True),
+            patch.object(neural, "model", create=True) as model,
+        ):
             path = Path(folder) / "take.wav"
             path.write_bytes(b"old")
             generate = model.generate_custom_voice
@@ -47,11 +58,14 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(generate.call_count, 2)
             self.assertEqual(path.read_bytes(), b"valid")
             self.assertEqual(generate.call_args_list[0], generate.call_args_list[1])
-            self.assertLess(generate.call_args.kwargs["max_new_tokens"],
-                            neural.speech_limits(text * 10, 50)[1])
+            self.assertLess(
+                generate.call_args.kwargs["max_new_tokens"],
+                neural.speech_limits(text * 10, 50)[1],
+            )
 
     def test_guard_rejects_stretched_short_takes(self):
         import numpy as np
+
         with patch.object(neural, "model", create=True) as model:
             model.generate_custom_voice.return_value = ([np.ones(300)], 100)
             with self.assertRaises(ValueError):
@@ -63,8 +77,13 @@ class Pipeline(unittest.TestCase):
             root = Path(folder)
             (root / "revision.txt").write_text("test")
             book = root / "test.fb2"
-            book.write_text("<FictionBook><body><p>" + "abcd. " * 60 + "</p></body></FictionBook>")
-            with patch.object(neural, "WEIGHTS", root), patch.object(neural, "ProcessPoolExecutor", side_effect=RuntimeError):
+            book.write_text(
+                "<FictionBook><body><p>" + "abcd. " * 60 + "</p></body></FictionBook>"
+            )
+            with (
+                patch.object(neural, "WEIGHTS", root),
+                patch.object(neural, "ProcessPoolExecutor", side_effect=RuntimeError),
+            ):
                 with self.assertRaises(RuntimeError):
                     neural.run(book, "Ryan", root)
                 cache = next(root.glob("*/parts"))
@@ -76,16 +95,25 @@ class Pipeline(unittest.TestCase):
                 neural.run(book, "Ryan", root)
                 with wave.open(str(cache.parent / "0001.wav")) as w:
                     self.assertEqual(w.getnframes(), 5282)
-                    self.assertEqual(w.readframes(5282), bytes(5281 * 2) + bytes([1, 0]))
+                    self.assertEqual(
+                        w.readframes(5282), bytes(5281 * 2) + bytes([1, 0])
+                    )
                 neural.run(book, "Ryan", root, pauses={"sentence": 0})
                 with wave.open(str(cache.parent / "0001.wav")) as w:
                     self.assertEqual(w.getnframes(), 2)
                     self.assertEqual(w.readframes(2), bytes([0, 0, 1, 0]))
 
                 read = Path.read_bytes
+
                 def changed(path):
-                    return read(path) + (b"# changed" if path.name == "neural.py" else b"")
-                with patch.object(Path, "read_bytes", changed), self.assertRaises(RuntimeError):
+                    return read(path) + (
+                        b"# changed" if path.name == "neural.py" else b""
+                    )
+
+                with (
+                    patch.object(Path, "read_bytes", changed),
+                    self.assertRaises(RuntimeError),
+                ):
                     neural.run(book, "Ryan", root)
                 self.assertEqual(len(list(root.glob("*/parts"))), 2)
 
@@ -95,7 +123,14 @@ class Pipeline(unittest.TestCase):
             (root / "revision.txt").write_text("test")
             book = root / "test.fb2"
             book.touch()
-            with patch.object(neural, "WEIGHTS", root), patch.object(neural, "chapters", return_value=[[], ["Hello"]]), patch.object(neural, "fragments", lambda lines, *_: [(x, 0) for x in lines]), patch.object(neural, "ProcessPoolExecutor", side_effect=RuntimeError):
+            with (
+                patch.object(neural, "WEIGHTS", root),
+                patch.object(neural, "chapters", return_value=[[], ["Hello"]]),
+                patch.object(
+                    neural, "fragments", lambda lines, *_: [(x, 0) for x in lines]
+                ),
+                patch.object(neural, "ProcessPoolExecutor", side_effect=RuntimeError),
+            ):
                 with self.assertRaises(RuntimeError):
                     neural.run(book, "Ryan", root)
                 cache = next(root.glob("*/parts"))
@@ -108,25 +143,38 @@ class Pipeline(unittest.TestCase):
 
     def test_normalize(self):
         from preparation import normalize
-        self.assertEqual(normalize("№ 42, т. е. 21 км и 12%..."),
-                         "номер сорок два, то есть двадцать один километр и двенадцать процентов…")
-        self.assertEqual(normalize("01.02.2020 10:30 3,14 5-й"),
-                         "первого февраля две тысячи двадцатого года десять часов тридцать минут три целых четырнадцать сотых пятый")
+
+        self.assertEqual(
+            normalize("№ 42, т. е. 21 км и 12%..."),
+            "номер сорок два, то есть двадцать один километр и двенадцать процентов…",
+        )
+        self.assertEqual(
+            normalize("01.02.2020 10:30 3,14 5-й"),
+            "первого февраля две тысячи двадцатого года десять часов тридцать минут три целых четырнадцать сотых пятый",
+        )
         self.assertEqual(normalize("2002 кг"), "две тысячи два килограмма")
 
     def test_retry(self):
         from concurrent.futures import ThreadPoolExecutor
         import sqlite3
+
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.execute("CREATE TABLE fragments(name, status, attempts, error)")
         db.execute("INSERT INTO fragments VALUES ('a.wav','pending',0,NULL)")
-        with ThreadPoolExecutor(1) as pool, patch.object(neural, "synthesize", side_effect=[ValueError(), None]):
+        with (
+            ThreadPoolExecutor(1) as pool,
+            patch.object(neural, "synthesize", side_effect=[ValueError(), None]),
+        ):
             neural.dispatch([("тест", Path("a.wav"), "Ryan")], [pool], db)
-        self.assertEqual(db.execute("SELECT status, attempts, error FROM fragments").fetchone(), ("done", 2, None))
+        self.assertEqual(
+            db.execute("SELECT status, attempts, error FROM fragments").fetchone(),
+            ("done", 2, None),
+        )
 
     def test_book(self):
         from preparation import normalize, split
+
         for source, expected in [
             ("Глава XIV", "Глава четырнадцатая"),
             ("до 5 км", "до пяти километров"),
@@ -137,9 +185,13 @@ class Pipeline(unittest.TestCase):
             ("31.02.2024", "31.02.2024"),
         ]:
             self.assertEqual(normalize(source), expected)
-        self.assertEqual(list(split(["— Где он?", "— В замке."], {"замке":"за́мке"})),
-                         ["— Где он?", "— В за́мке."])
-        source = "А. С. Пушкин писал, что " + "день был ясный, " * 25 + "и вышло солнце."
+        self.assertEqual(
+            list(split(["— Где он?", "— В замке."], {"замке": "за́мке"})),
+            ["— Где он?", "— В за́мке."],
+        )
+        source = (
+            "А. С. Пушкин писал, что " + "день был ясный, " * 25 + "и вышло солнце."
+        )
         parts = list(split([source]))
         self.assertEqual(" ".join(parts), source)
         self.assertTrue(all(len(part) <= 240 for part in parts))
@@ -147,6 +199,7 @@ class Pipeline(unittest.TestCase):
 
     def test_more_forms(self):
         from preparation import normalize
+
         for source, expected in [
             ("5 мая 1945 года", "пятого мая тысяча девятьсот сорок пятого года"),
             ("5–7 км", "от пяти до семи километров"),
@@ -158,30 +211,37 @@ class Pipeline(unittest.TestCase):
 
     def test_plain(self):
         from prosody import fragments
-        self.assertEqual(list(fragments(["У́тро. Ёлка."], {"Утро":"У́тро"})), [("У́тро. Ёлка.", 0)])
+
+        self.assertEqual(
+            list(fragments(["У́тро. Ёлка."], {"Утро": "У́тро"})), [("У́тро. Ёлка.", 0)]
+        )
 
     def test_pauses(self):
         from audiogen import Title
         from prosody import fragments
+
         lines = [Title("Утро"), "Светало.", "Снег.", "— Кто там?", "— Я."]
-        self.assertEqual([ms for _, ms in fragments(lines, {})], [850,450,280,280,0])
+        self.assertEqual(
+            [ms for _, ms in fragments(lines, {})], [850, 450, 280, 280, 0]
+        )
         self.assertEqual(list(fragments(["лес шумел, " * 30], {}))[0][1], 100)
 
     def test_short_heading(self):
         import numpy as np
+
         rate = 24000
 
         def take(seconds):
-            speech = np.sin(np.arange(int(rate * seconds)) * .05)
+            speech = np.sin(np.arange(int(rate * seconds)) * 0.05)
             return [np.pad(speech, rate)], rate
 
         with patch.object(neural, "model", create=True) as model:
             synth = model.generate_custom_voice
-            synth.side_effect = [take(2.4), take(.62)]
+            synth.side_effect = [take(2.4), take(0.62)]
             samples, sr = neural.render_qwen("Утро", "Ryan")
             self.assertEqual(synth.call_count, 2)
             self.assertEqual(synth.call_args.kwargs["text"], "Утро.")
-            self.assertTrue(.62 <= len(samples) / sr < .85)
+            self.assertTrue(0.62 <= len(samples) / sr < 0.85)
             synth.reset_mock()
             synth.side_effect = [take(1.7)]
             samples, sr = neural.render_qwen("Город ещё спал.", "Ryan")
@@ -194,7 +254,9 @@ class Pipeline(unittest.TestCase):
             self.assertTrue(1.2 <= len(samples) / sr < 1.4)
 
     def test_pronunciation_hints(self):
-        spoken, style = neural.narration_prompt("Из Кембриджа в Кэмбридж. За́мок и замо́к.")
+        spoken, style = neural.narration_prompt(
+            "Из Кембриджа в Кэмбридж. За́мок и замо́к."
+        )
         self.assertEqual(spoken, "Из Кембриджа в Кэмбридж. Замок и замок.")
         self.assertIn("Кембриджа: stress syllable 1", style)
         self.assertIn("Кэмбридж: stress syllable 1", style)
@@ -211,14 +273,18 @@ class Pipeline(unittest.TestCase):
 
     def test_consistent_style(self):
         import numpy as np
+
         with patch.object(neural, "model", create=True) as model:
             model.generate_custom_voice.side_effect = [
-                ([np.ones(48000)],24000), ([np.ones(15000)],24000), ([np.ones(48000)],24000)]
+                ([np.ones(48000)], 24000),
+                ([np.ones(15000)], 24000),
+                ([np.ones(48000)], 24000),
+            ]
             neural.render_qwen("Утро", "Ryan")
             neural.render_qwen("Начинался новый день.", "Ryan")
             calls = model.generate_custom_voice.call_args_list
             self.assertEqual(len(calls), 3)
             for call in calls:
                 self.assertEqual(call.kwargs["instruct"], neural.STYLE)
-                self.assertEqual(call.kwargs["temperature"], .65)
+                self.assertEqual(call.kwargs["temperature"], 0.65)
                 self.assertTrue(call.kwargs["non_streaming_mode"])
