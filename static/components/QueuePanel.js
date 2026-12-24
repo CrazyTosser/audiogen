@@ -18,7 +18,7 @@ export default {
       <b>AudioGen</b>
       <span id="runtime" :title="runtimeTitle">{{runtime}}</span>
       <button id="pauseQueue" :class="{paused}" :disabled="paused===null || changing || model.disconnected"
-              title="Общая пауза сохраняется после перезапуска. Активные задания завершатся."
+              title="Пауза озвучки сохраняется после перезапуска. Сборка глав продолжается."
               @click="togglePause">
         {{paused ? '▶ Возобновить очередь' : 'Ⅱ Пауза очереди'}}
       </button>
@@ -35,28 +35,35 @@ export default {
         <div id="panel">
           <div id="summary" role="status">{{summary}}</div>
           <div v-if="paused" class="forecast" role="status">
-            Очередь на паузе. Активные задания завершатся, новые будут ждать.
+            Озвучка на паузе. Текущие фрагменты будут озвучены. Сборка глав продолжается.
           </div>
           <div v-for="item in forecasts" :key="item.book" class="forecast">
             {{item.book}} · {{item.finish}}
           </div>
           <div id="jobs">
             <template v-if="model.queueOpen">
-              <template v-for="(batch,id) in model.batches" :key="id">
-                <button v-if="!batch.cancelled" class="cancel stop" @click="cancelJob(id)">
-                  Отменить главу {{batch.chapter}} · {{batch.book}} · {{batch.voice}}
-                </button>
-              </template>
-              <div class="jobrow" v-for="{id,batch,index,job} in items" :key="id+'-'+index">
+              <div class="jobrow" v-for="{id,batch,index,job,kind} in items"
+                   :key="id+'-'+kind+'-'+index" :data-kind="kind">
                 <button :data-job="job" @click="jump(batch,index)">
-                  <strong>{{job==='running'?'Озвучивается':'В очереди'}} · № {{+index+1}}</strong>
-                  <small>{{batch.book}} · Глава {{batch.chapter}} · {{batch.speakers[index]}}</small>
-                  <span>{{batch.texts[index]}}</span>
+                  <template v-if="kind==='assembly'">
+                    <strong>Сборка · {{job==='running'?'Собирается':'В очереди'}}</strong>
+                    <small>{{batch.book}} · Глава {{batch.chapter}} · {{batch.voice}}</small>
+                  </template>
+                  <template v-else>
+                    <strong>Озвучка · № {{index+1}} · {{job==='running'?'Озвучивается':'В очереди'}}</strong>
+                    <small>{{batch.book}} · Глава {{batch.chapter}} · {{batch.speakers[index]}}</small>
+                    <span>{{batch.texts[index]}}</span>
+                  </template>
                 </button>
-                <button class="cancel remove" @click="cancelJob(id,+index)">
+                <button class="cancel remove" @click="cancelJob(id,index)">
                   {{job==='running'?'Отменить':'Снять'}}
                 </button>
               </div>
+              <template v-for="(batch,id) in model.batches" :key="id">
+                <button v-if="!batch.cancelled && !batch.assembly" class="cancel stop" @click="cancelJob(id)">
+                  Отменить главу {{batch.chapter}} · {{batch.book}} · {{batch.voice}}
+                </button>
+              </template>
             </template>
           </div>
         </div>
@@ -70,8 +77,11 @@ export default {
       forecasts = ref([]),
       runtimeTitle = ref('')
 
-    function displayJobs(jobs) {
+    function displayJobs(batch) {
+      const { jobs, assembly, cancelled: stopping } = batch
       model.state.jobs = jobs
+      model.state.assembly = assembly
+      model.state.cancelled = stopping
       const active = []
       let queued = 0,
         done = 0,
@@ -83,15 +93,18 @@ export default {
         if (job === 'done') done++
         if (job === 'failed') failed++
         if (job === 'done') {
-          const batch = model.batches[model.state.id]
           model.state.rows[i].audio = batch.audio[key]
           model.state.rows[i].takeInfo = batch.takeInfo?.[key] || {}
           model.state.rows[i].takes = batch.takes?.[key] || []
         }
       }
       const cancelled = Object.values(jobs).filter((x) => x === 'cancelled').length
-      if (model.batches[model.state.id].cancelled) {
+      if (stopping) {
         status('Отмена главы · Ожидание завершения активных вызовов')
+        return
+      }
+      if (assembly) {
+        status(assembly === 'queued' ? 'Сборка главы в очереди' : 'Сборка главы…')
         return
       }
       const total = Object.keys(jobs).length - cancelled
@@ -99,7 +112,7 @@ export default {
         ? 'Озвучивается ' + active.join(', ')
         : queued
           ? 'Ожидание'
-          : 'Сборка WAV'
+          : 'Завершение озвучки'
       status(
         live +
           ' · В очереди ' +
@@ -122,7 +135,7 @@ export default {
       if (!model.state || model.busy || !model.batches) return
       const batch = model.batches[model.state.id]
       if (batch && model.state.active && batch.version === model.state.version) {
-        displayJobs(batch.jobs)
+        displayJobs(batch)
         return
       }
       if (!batch && !model.state.active) return
@@ -142,19 +155,22 @@ export default {
         if (model.dirty) {
           if (updated.version !== model.state.version || updated.active) return
           model.state.active = false
+          model.state.assembly = null
+          model.state.cancelled = false
+          model.state.compiled = updated.compiled
           model.state.jobs = {}
           model.state.rows.forEach((row, i) => Object.assign(row, {audio: updated.rows[i].audio, takes: updated.rows[i].takes, takeInfo: updated.rows[i].takeInfo}))
           status(updated.error || 'Есть несохранённые правки', !!updated.error)
           return
         }
         draw(updated)
-        if (updated.active && model.batches?.[updated.id]) displayJobs(model.batches[updated.id].jobs)
+        if (updated.active && model.batches?.[updated.id]) displayJobs(model.batches[updated.id])
         else if (!updated.active)
           status(
             updated.error ||
-              (Object.values(snapshot.jobs || {}).includes('cancelled')
+              (snapshot.cancelled || Object.values(snapshot.jobs || {}).includes('cancelled')
                 ? 'Отмена выполнена'
-                : 'Озвучка завершена'),
+                : updated.compiled ? 'Глава собрана' : 'Озвучка завершена'),
             !!updated.error,
           )
       } catch (e) {
@@ -170,7 +186,7 @@ export default {
     function jump(batch, index) {
       if (model.busy) return
       model.queueOpen = false
-      task('Открытие фрагмента…', async () => {
+      task(index === undefined ? 'Открытие главы…' : 'Открытие фрагмента…', async () => {
         await save()
         const names = await api('chapters', { book: batch.book })
         const next = await api('open', { book: batch.book, chapter: batch.chapter, voice: batch.voice })
@@ -180,8 +196,9 @@ export default {
         model.titles = names
         chapter.value = batch.chapter
         draw(next)
+        if (index === undefined) return
         await nextTick()
-        fragments.get(+index)?.card.scrollIntoView({ block: 'center' })
+        fragments.get(index)?.card.scrollIntoView({ block: 'center' })
       })
     }
 

@@ -117,7 +117,7 @@ export default {
           :hidden="!hasAudio(i)"
           :src="hasAudio(i)?'/'+state.id+'/'+state.rows[i].audio+'?v='+state.version:null"
         ></audio>
-        <button class="cancel" :hidden="!locked(i)" @click="cancelJob(state.id,i)">Отменить</button>
+        <button class="cancel" :hidden="!!state.assembly||!locked(i)" @click="cancelJob(state.id,i)">Отменить</button>
         <button v-if="!['Irina','Pavel'].includes(model.voice)" :disabled="locked(i)||stopping"
                 @click="generate(i,undefined,model.takeCount)">Записать дубли ({{model.takeCount}})</button>
         <button class="gen" :disabled="locked(i)||stopping" @click="generate(i)">
@@ -125,7 +125,8 @@ export default {
         </button>
       </div>
       <section v-if="state.rows[i].takes?.length && row.text===state.rows[i].text && row.speaker===(state.rows[i].speaker||'')">
-        <small>Выбранная запись заменит основную. Остальные дубли удалятся.</small>
+        <strong v-if="!hasAudio(i)">Выберите дубль для фрагмента №{{i+1}}</strong>
+        <small>Выбранная запись станет основной. Остальные дубли удалятся.</small>
         <div class="line" v-for="(take,n) in state.rows[i].takes" :key="take">
           <span>Дубль {{n+1}}</span>
           <small v-if="state.rows[i].takeInfo?.[take]">{{describeTake(state.rows[i].takeInfo[take])}}</small>

@@ -18,13 +18,13 @@ from studio_app import (
 )
 
 
-def wav(path):
+def wav(path, size=4800):
     with wave.open(str(path), "wb") as stream:
         stream.setparams((1, 2, 24000, 0, "NONE", "NONE"))
-        stream.writeframes(bytes(4800))
+        stream.writeframes(bytes(size))
 
 
-class Resume(unittest.TestCase):
+class QueueCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -32,7 +32,6 @@ class Resume(unittest.TestCase):
         self.enterContext(patch.object(runtime, "paused", False))
         self.enterContext(patch.object(settings, "OUT", self.root))
         self.enterContext(patch.object(settings, "WINDOWS", True))
-        self.executor = self.enterContext(patch.object(runtime, "background", Mock()))
         for name in ("batches", "pending_runs", "errors", "progress", "run", "busy"):
             self.enterContext(
                 patch.object(runtime, name, set() if name == "busy" else {})
@@ -43,16 +42,29 @@ class Resume(unittest.TestCase):
         self.key = self.state["id"]
         self.folder = self.root / self.key
 
+    def record_chapter(self):
+        for i, row in enumerate(self.state["rows"]):
+            wav(projects.recording(self.folder, i, row))
+
+
+class Resume(QueueCase):
+    def setUp(self):
+        super().setUp()
+        self.executor = self.enterContext(patch.object(runtime, "background", Mock()))
+        self.assembly = self.enterContext(patch.object(runtime, "assembly", Mock()))
+
     def restart(self):
         for name in ("batches", "pending_runs", "errors", "progress", "run", "busy"):
             getattr(runtime, name).clear()
         self.executor.reset_mock()
+        self.assembly.reset_mock()
         return queue_manager.restore_queue()
 
     def run_restored(self):
-        for call in self.executor.submit.call_args_list:
-            fn, *args = call.args
-            fn(*args)
+        for pool in (self.executor, self.assembly):
+            for call in pool.submit.call_args_list:
+                fn, *args = call.args
+                fn(*args)
 
     def test_pause_resume_after_restart(self):
         api.dispatch("queue-pause", {"paused": True})
@@ -168,9 +180,42 @@ class Resume(unittest.TestCase):
         self.assertEqual(self.executor.submit.call_args.args[3:], ([[0, 1]], True))
         wav(projects.recording(self.folder, 1, self.state["rows"][1]))
         self.assertEqual(self.restart(), 1)
-        self.assertEqual(self.executor.submit.call_args.args[3], [])
+        self.executor.submit.assert_not_called()
+        self.assembly.submit.assert_called_once()
+        self.assertEqual(runtime.snapshot()[self.key]["assembly"], "queued")
         self.run_restored()
         self.assertTrue((self.folder / "chapter.wav").exists())
+
+    def test_restart_before_assembly(self):
+        self.record_chapter()
+        api.dispatch("enqueue", self.state)
+        self.assertEqual(queue_store.load(self.folder), dict(skip=False, jobs=[]))
+        self.assertEqual(self.restart(), 1)
+        self.executor.submit.assert_not_called()
+        self.assembly.submit.assert_called_once()
+        self.assertEqual(queue_manager.restore_queue(), 0)
+        self.run_restored()
+        self.assertTrue((self.folder / "chapter.wav").exists())
+        self.assertEqual(self.restart(), 0)
+
+    def test_cancelled_assembly_stays_cancelled_after_restart(self):
+        self.record_chapter()
+        current = api.dispatch("enqueue", self.state)
+        api.dispatch("cancel", current)
+        self.assertEqual(self.restart(), 0)
+        self.executor.submit.assert_not_called()
+        self.assembly.submit.assert_not_called()
+        self.assertNotIn(self.folder, queue_store.folders(self.root))
+
+    def test_restart_rechecks_inputs_before_assembly(self):
+        self.record_chapter()
+        current = api.dispatch("enqueue", self.state)
+        projects.recording(self.folder, 0, self.state["rows"][0]).unlink()
+        self.assertEqual(self.restart(), 0)
+        self.assembly.submit.assert_not_called()
+        self.assertNotIn(self.folder, queue_store.folders(self.root))
+        api.dispatch("enqueue", current)
+        self.assertEqual(runtime.progress[self.key], {0: "queued"})
 
     def test_legacy_import(self):
         current = api.dispatch("enqueue", dict(self.state, index=1, engine="faster"))

@@ -78,6 +78,7 @@ def view(folder, state):
         rows=rows,
         id=folder.name,
         active=folder.name in runtime.busy,
+        assembly=runtime.batches.get(folder.name, {}).get("assembly"),
         jobs=runtime.progress.get(folder.name, {}).copy(),
         error=runtime.errors.get(folder.name),
         compiled=(folder / "chapter.wav").exists(),

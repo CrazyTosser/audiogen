@@ -6,7 +6,7 @@ window.WebSocket = class {
 }
 function finish(message) {
   document.title = message
-  fetch('/test-done')
+  fetch('/test-done?' + encodeURIComponent(message))
 }
 window.onerror = (message) => finish('Error: ' + message)
 window.onunhandledrejection = (e) => finish('Error: ' + e.reason)
@@ -104,6 +104,57 @@ async function run() {
   }
   check(get('runtime').textContent.includes('Общий RTF 1.25'), 'Total RTF')
   check(get('runtime').textContent.includes('Финиш') && get('panel').querySelector('.forecast'), 'Forecast')
+  const mixed = {
+    speech: { ...batch, chapter: 3, jobs: { 0: 'queued', 1: 'running', 2: 'queued' } },
+    waiting: { ...batch, chapter: 4, jobs: {}, assembly: 'queued' },
+    [batch.id]: { ...batch, jobs: {}, assembly: 'running' },
+  }
+  const updateQueue = async (batches) => {
+    queueSocket.onmessage({ data: JSON.stringify(batches) })
+    await tick()
+    return [...get('jobs').querySelectorAll('.jobrow')]
+  }
+  let jobs = await updateQueue(mixed)
+  check(get('count').textContent === '5', 'Two assemblies and three fragments')
+  check(get('summary').textContent === 'Сборок 2 · Фрагментов на озвучку 3', 'Queue breakdown')
+  check(
+    jobs[0].textContent.includes('Сборка · Собирается') &&
+    jobs[0].textContent.includes(batch.book) &&
+    jobs[1].textContent.includes('Сборка · В очереди') &&
+    jobs[2].textContent.includes('Озвучка · № 2') &&
+    jobs[3].textContent.includes('Озвучка · № 1') &&
+    jobs[4].textContent.includes('Озвучка · № 3'),
+    'Queue sort by task, status and original order',
+  )
+  check(
+    get('build').disabled && get('build').textContent.includes('Сборка главы…') &&
+    t.disabled && get('save').disabled && rows()[0].querySelector('.gen').disabled &&
+    rows()[0].querySelector('.cancel').hidden,
+    'Assembly lock',
+  )
+  mixed.waiting.assembly = 'running'
+  mixed[batch.id].assembly = 'queued'
+  jobs = await updateQueue(mixed)
+  check(jobs[0].textContent.includes('Глава 4') && get('msg').textContent.includes('в очереди'),
+    'Reorder on status change')
+  const confirmOriginal = window.confirm
+  let cancelled
+  window.confirm = () => true
+  window.fetch = (url, opts) => {
+    if (url !== '/cancel') return fetchOriginal(url, opts)
+    cancelled = JSON.parse(opts.body)
+    return Promise.resolve(new Response('{"ok":true}'))
+  }
+  jobs[1].querySelector('.remove').click()
+  await tick()
+  window.confirm = confirmOriginal
+  check(cancelled.id === batch.id && !('index' in cancelled), 'Cancel assembly by chapter')
+  jobs = await updateQueue({ [batch.id]: batch })
+  check(jobs.length === 1 && jobs[0].dataset.kind === 'speech' && !t.disabled, 'Assembly removed')
+  model.state.rows[1].takes = ['test.wav']
+  await tick()
+  check(rows()[1].textContent.includes('Выберите дубль для фрагмента №2'), 'Pending take')
+  model.state.rows[1].takes = []
   window.fetch = fetchOriginal
   get('pauseQueue').click()
   for (let n = 0; n < 40 && !get('pauseQueue').classList.contains('paused'); n++) {
@@ -159,6 +210,18 @@ async function run() {
   get('chapter').dispatchEvent(new Event('change'))
   await idle()
   check(model.state.chapter === 2 && get('heading').textContent.includes('Два'), 'Chapter selection')
+  for (const label of ['Озвучить и собрать', 'Собрать главу']) {
+    check(get('build').textContent.trim() === label, label)
+    get('build').click()
+    await idle()
+    for (let n = 0; n < 100 && model.state.active; n++) {
+      await updateQueue(await (await fetch('/test-queue')).json())
+      await new Promise(resolve => setTimeout(resolve, 30))
+    }
+    check(!model.state.active && !get('download').hidden, 'Download available after ' + label)
+  }
+  get('download').click()
+  check((await fetch('/test-download')).ok, 'Downloaded gl-002.mp3')
   get('book').value = 'demo.fb2'
   get('book').dispatchEvent(new Event('change'))
   await idle()

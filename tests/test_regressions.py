@@ -82,7 +82,7 @@ class Regression(unittest.TestCase):
             data = api.dispatch("generate", dict(data, index=1))
             self.assertIsNone(data["error"])
             fn, *args = jobs[2]
-            fn(*args)
+            fn(*args).result(timeout=5)
             self.assertTrue(self.chapter(1)["compiled"])
 
     def test_bounded_reads_and_exact_samples(self):

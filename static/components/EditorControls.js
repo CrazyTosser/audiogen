@@ -44,20 +44,18 @@ export default {
         Восстановить
       </button>
       <button id="save" @click="checkpoint" :disabled="allLocked">Сохранить главу</button>
-      <button class="primary" id="build" @click="generate()" :disabled="!state||state.active">
+      <button class="primary" id="build" @click="generate()" :disabled="!state||state.active||model.busy">
         {{ buildLabel }}
       </button>
     </footer>
   `,
   setup() {
     onUnmounted(stopListening)
-    const buildLabel = computed(() =>
-      state.value?.active
-        ? 'Озвучка в фоне'
-        : ready.value === model.drafts.length
-          ? 'Собрать главу'
-          : 'Озвучить и собрать',
-    )
+    const buildLabel = computed(() => {
+      if (state.value?.assembly) return 'Сборка главы…'
+      if (state.value?.active) return 'Озвучка в фоне'
+      return ready.value === model.drafts.length ? 'Собрать главу' : 'Озвучить и собрать'
+    })
     const allLocked = computed(() => model.drafts.every((_, i) => locked(i)))
     const stopping = computed(() => model.batches?.[state.value?.id]?.cancelled)
     return {

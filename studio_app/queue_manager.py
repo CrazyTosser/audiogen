@@ -8,6 +8,32 @@ from .synthesis import live, run_take, static_groups, take_groups, work_units
 from neural import log
 
 
+def _register_batch(key, state, saved):
+    if not runtime.busy:
+        runtime.begin_run()
+    runtime.busy.add(key)
+    runtime.progress.setdefault(key, {})
+    runtime.pending_runs.setdefault(key, 0)
+    batch = runtime.batches.setdefault(
+        key,
+        dict(
+            book=state["book"],
+            chapter=state["chapter"],
+            voice=state["voice"],
+            version=state["version"],
+            texts={},
+            audio={},
+            tokens={},
+            speakers={},
+            groups=[],
+            units={},
+            cancelled=False,
+        ),
+    )
+    batch["journal"] = saved
+    return batch
+
+
 def queue_fragments(
     folder, state, index, group, continuous, *, restored=None, saved=None
 ):
@@ -22,6 +48,8 @@ def queue_fragments(
             if i == index
             or (index is None and not path.exists() and not alternatives(path))
         ]
+        if not selected:
+            return []
         groups = (
             [group]
             if group
@@ -34,34 +62,16 @@ def queue_fragments(
     else:
         groups = restored
         selected = [i for g in groups for i in g]
-    runtime.progress.setdefault(key, {}).update(dict.fromkeys(selected, "queued"))
-    if not runtime.busy:
-        runtime.begin_run()
-    runtime.busy.add(key)
-    runtime.pending_runs[key] = runtime.pending_runs.get(key, 0) + 1
-    batch = runtime.batches.setdefault(
-        key,
-        dict(
-            book=state["book"],
-            chapter=state["chapter"],
-            voice=state["voice"],
-            version=state["version"],
-            texts={},
-            audio={},
-            tokens={},
-            speakers={},
-            groups=[],
-            cancelled=False,
-        ),
-    )
-    batch.setdefault("units", {}).update(
+    batch = _register_batch(key, state, saved)
+    runtime.progress[key].update(dict.fromkeys(selected, "queued"))
+    runtime.pending_runs[key] += 1
+    batch["units"].update(
         {
             i: work_units(rows[i].get("spoken", rows[i]["text"]))
             * state.get("_takes", 1)
             for i in selected
         }
     )
-    batch["journal"] = saved
     batch["groups"].extend(g for g in groups if len(g) > 1)
     for i in selected:
         log.debug("job.queued id=%s run=%d fragment=%d", key, state["version"], i + 1)
@@ -129,12 +139,16 @@ def cancel(key, data):
     log.debug(
         "cancel.accepted id=%s scope=%s", key, "chapter" if index is None else index + 1
     )
-    notify_queue()
+    if batch.get("assembly") == "queued":
+        _release(settings.OUT / key)
+    else:
+        notify_queue()
     return {"ok": True}
 
 
 def process_chapter(folder, state, groups, strict):
     key = folder.name
+    assembly = None
     try:
         groups = static_groups(state, groups)
         with ThreadPoolExecutor(2) as executor:
@@ -154,57 +168,111 @@ def process_chapter(folder, state, groups, strict):
     finally:
         with runtime.lock:
             runtime.pending_runs[key] -= 1
-            last = runtime.pending_runs[key] == 0
-        if last:
-            finish_chapter(folder)
+            if not runtime.pending_runs[key]:
+                batch = runtime.batches[key]
+                if (
+                    batch.get("skip")
+                    or key in runtime.errors
+                    or batch["cancelled"]
+                    or "cancelled" in runtime.progress[key].values()
+                ):
+                    _release(folder)
+                else:
+                    assembly = queue_assembly(folder)
+    return assembly
 
 
-def finish_chapter(folder):
+def _release(folder):
+    key = folder.name
+    try:
+        queue_store.remove(folder)
+    except OSError:
+        log.exception("queue.cleanup.failed id=%s", key)
+    runtime.busy.remove(key)
+    if not runtime.busy:
+        runtime.end_run()
+    runtime.pending_runs.pop(key)
+    runtime.progress.pop(key)
+    runtime.batches.pop(key)
+    notify_queue()
+
+
+def _inputs(folder, state):
+    rows = state["rows"]
+    paths = [recording(folder, i, row) for i, row in enumerate(rows)]
+    return paths, [row["gap"] for row in rows], [journal.stamp(p) for p in paths]
+
+
+def queue_assembly(folder, state=None):
+    """Under runtime.lock, transition a complete chapter to its own worker."""
     key = folder.name
     try:
         # Other rows may have been edited while synthesis was running.
-        rows = load(folder)["rows"]
-        paths = [recording(folder, i, row) for i, row in enumerate(rows)]
-        with runtime.lock:
-            skip = (
-                runtime.batches[key].get("skip")
-                or key in runtime.errors
-                or runtime.batches[key]["cancelled"]
-                or "cancelled" in runtime.progress[key].values()
-            )
-        if not skip and all(p.exists() for p in paths):
-            target = folder / "assembly.wav"
-            neural.join(paths, target, [r["gap"] for r in rows])
-            with runtime.lock:
-                if not runtime.batches[key]["cancelled"]:
-                    target.replace(folder / "chapter.wav")
-                target.unlink(missing_ok=True)
-        log.debug(
-            "chapter.finish id=%s compiled=%s", key, (folder / "chapter.wav").exists()
-        )
+        if state is None:
+            state = load(folder)
+        inputs = _inputs(folder, state)
+        if None in inputs[2]:
+            # An individual take or an unresolved choice can leave the chapter incomplete.
+            if key in runtime.busy:
+                _release(folder)
+            return None
+        saved = dict(skip=False, jobs=[])
+        if runtime.batches.get(key, {}).get("journal") != saved:
+            journal.write(folder, saved)
+        batch = _register_batch(key, state, saved)
+        runtime.errors.pop(key, None)
+        batch["assembly"] = "queued"
+        notify_queue()
+        return runtime.assembly.submit(assemble, folder, batch, inputs)
     except Exception as exc:
-        log.exception("chapter.failed id=%s", key)
+        runtime.errors[key] = str(exc) or type(exc).__name__
+        if key in runtime.busy:
+            _release(folder)
+        log.exception("assembly.enqueue.failed id=%s", key)
+        raise
+
+
+def assemble(folder, batch, inputs):
+    key = folder.name
+    with runtime.lock:
+        # A queued assembly can be cancelled and replaced before its worker starts.
+        if runtime.batches.get(key) is not batch:
+            return
+        batch["assembly"] = "running"
+        notify_queue()
+    target = folder / "assembly.wav"
+    try:
+        paths, gaps, _ = inputs
+        neural.join(paths, target, gaps)
         with runtime.lock:
-            runtime.errors[key] = str(exc) or type(exc).__name__
+            if runtime.batches.get(key) is not batch or batch["cancelled"]:
+                return
+            state = load(folder)
+            if state["version"] != batch["version"] or _inputs(folder, state) != inputs:
+                raise ValueError("Глава или записи изменились. Повторите сборку.")
+            target.replace(folder / "chapter.wav")
+            _release(folder)
+    except Exception as exc:
+        with runtime.lock:
+            if runtime.batches.get(key) is batch and not batch["cancelled"]:
+                runtime.errors[key] = str(exc) or type(exc).__name__
+        log.exception("assembly.failed id=%s", key)
         raise
     finally:
         with runtime.lock:
-            try:
-                queue_store.remove(folder)
-            except OSError:
-                log.exception("queue.cleanup.failed id=%s", key)
-            runtime.busy.remove(key)
-            if not runtime.busy:
-                runtime.end_run()
-            runtime.pending_runs.pop(key)
-            runtime.progress.pop(key, None)
-            runtime.batches.pop(key, None)
-            notify_queue()
+            if runtime.batches.get(key) is batch:
+                for path in (target, target.with_suffix(".tmp.wav")):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        log.exception("assembly.cleanup.failed path=%s", path)
+                _release(folder)
 
 
 def restore_queue():
     """Register every saved run before letting the background executors start."""
     tasks = []
+    assemblies = 0
     with runtime.lock:
         runtime.restore_pause()
         for folder in queue_store.folders(settings.OUT):
@@ -219,19 +287,12 @@ def restore_queue():
                     if saved["skip"]:
                         queue_store.remove(folder)
                         continue
-                    # All results were published but chapter assembly may have been interrupted.
-                    jobs = [
-                        dict(
-                            order=0,
-                            options={},
-                            token=state["version"],
-                            groups=[],
-                            strict=False,
-                        )
-                    ]
-                else:
-                    jobs = saved["jobs"]
-                for job in jobs:
+                    if queue_assembly(folder, state) is not None:
+                        assemblies += 1
+                    else:
+                        queue_store.remove(folder)
+                    continue
+                for job in saved["jobs"]:
                     snapshot = dict(state, **job["options"], version=job["token"])
                     groups = queue_fragments(
                         folder,
@@ -265,4 +326,4 @@ def restore_queue():
                 log.exception("queue.restore.failed id=%s", key)
         for _, folder, state, groups, strict in sorted(tasks, key=lambda task: task[0]):
             runtime.background.submit(process_chapter, folder, state, groups, strict)
-    return len(tasks)
+    return len(tasks) + assemblies

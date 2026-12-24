@@ -1,14 +1,18 @@
 """Opt-in browser checks with a temporary library and a fresh Chrome profile."""
 
+import json
 import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import unquote
 
-from studio_app import server, settings
+from studio_app import runtime, server, settings, synthesis
 
 
 @unittest.skipUnless(
@@ -22,14 +26,31 @@ class StudioUI(unittest.TestCase):
 
     def run_studio(self, width):
         finished = threading.Event()
+        results = []
+
+        def render(lines, path, voice, rate):
+            with wave.open(str(path), "wb") as wav:
+                wav.setparams((1, 2, 24000, 0, "NONE", ""))
+                wav.writeframes(bytes(48000))
 
         class BrowserHandler(server.Handler):
             def do_GET(self):
-                # Keep Chrome's load event pending until the async checks finish.
-                if self.path == "/test-wait":
-                    finished.wait(20)
-                elif self.path == "/test-done":
+                if self.path.startswith("/test-done?"):
+                    results.append(unquote(self.path.partition("?")[2]))
                     finished.set()
+                elif self.path == "/test-queue":
+                    return self.send(
+                        json.dumps(runtime.snapshot()).encode(), "application/json"
+                    )
+                elif self.path == "/test-download":
+                    target = downloads / "gl-002.mp3"
+                    deadline = time.monotonic() + 5
+                    while not target.is_file() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    if not target.is_file() or not target.read_bytes().startswith(
+                        b"ID3"
+                    ):
+                        return self.send_error(404)
                 else:
                     return super().do_GET()
                 self.send_response(204)
@@ -37,6 +58,21 @@ class StudioUI(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
             root = Path(temp)
+            downloads = root / "downloads"
+            downloads.mkdir()
+            profile = root / "profile" / "Default"
+            profile.mkdir(parents=True)
+            (profile / "Preferences").write_text(
+                json.dumps(
+                    {
+                        "download": {
+                            "default_directory": str(downloads),
+                            "prompt_for_download": False,
+                        }
+                    }
+                ),
+                encoding="utf8",
+            )
             page = root / "studio.html"
             html = (server.APP_DIR / "studio.html").read_text(encoding="utf8")
             # Exercise the bundled Vue fallback without making external requests.
@@ -46,20 +82,22 @@ class StudioUI(unittest.TestCase):
             page.write_text(
                 html.replace("<title>", policy + "<title>").replace(
                     "</html>",
-                    f'<img hidden src="/test-wait"><script>{checks}</script></html>',
+                    f"<script>{checks}</script></html>",
                 ),
                 encoding="utf8",
             )
             with (
                 patch.object(settings, "ROOT", root),
                 patch.object(settings, "OUT", root / "out"),
+                patch.object(settings, "WINDOWS", True),
+                patch.object(synthesis, "render", side_effect=render) as speech,
                 patch.dict(server.ASSETS, {"/": (page, "text/html")}),
                 server.StudioServer(("127.0.0.1", 0), BrowserHandler) as http,
             ):
                 thread = threading.Thread(target=http.serve_forever, daemon=True)
                 thread.start()
                 try:
-                    result = subprocess.run(
+                    with subprocess.Popen(
                         [
                             os.environ["AUDIOGEN_CHROME"],
                             "--headless",
@@ -68,20 +106,19 @@ class StudioUI(unittest.TestCase):
                             "--disable-gpu",
                             f"--window-size={width},900",
                             f"--user-data-dir={root / 'profile'}",
-                            "--dump-dom",
                             f"http://127.0.0.1:{http.server_port}/",
                         ],
-                        capture_output=True,
-                        timeout=30,
-                        check=True,
-                    )
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    ) as chrome:
+                        try:
+                            self.assertTrue(
+                                finished.wait(30), "Chrome did not report a result"
+                            )
+                            self.assertEqual(results[0], "Studio UI passed")
+                            speech.assert_called_once()
+                        finally:
+                            chrome.terminate()
                 finally:
-                    finished.set()
                     http.shutdown()
                     thread.join()
-            title = (
-                result.stdout.decode("utf8")
-                .partition("<title>")[2]
-                .partition("</title>")[0]
-            )
-            self.assertEqual(title, "Studio UI passed")
