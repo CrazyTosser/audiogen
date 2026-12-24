@@ -1,5 +1,7 @@
 import { fragments, autoAccent, model, state, status } from '../core.js'
-import { chooseTake, stopListening, locked, generate } from '../editor.js'
+import { chooseTake, stopListening, listenContext, locked, generate } from '../editor.js'
+import { comparisonInputs, comparison, compareTakes, closeComparison } from '../comparison.js'
+import { pauseOtherPlayers } from '../playback.js'
 import { cancelJob } from '../queue.js'
 import { computed, ref, onMounted, onUnmounted } from '../vue.js'
 
@@ -117,6 +119,10 @@ export default {
           :hidden="!hasAudio(i)"
           :src="hasAudio(i)?'/'+state.id+'/'+state.rows[i].audio+'?v='+state.version:null"
         ></audio>
+        <template v-if="state.rows[i].takes?.length && hasAudio(i) && !inputs.error">
+          <strong v-if="result?.winner==='main'" class="recommended">Рекомендуется</strong>
+          <button class="context-play" :disabled="locked(i)" @click="playContext('main')">Слушать в контексте</button>
+        </template>
         <button class="cancel" :hidden="!!state.assembly||!locked(i)" @click="cancelJob(state.id,i)">Отменить</button>
         <button v-if="!['Irina','Pavel'].includes(model.voice)" :disabled="locked(i)||stopping"
                 @click="generate(i,undefined,model.takeCount)">Записать дубли ({{model.takeCount}})</button>
@@ -124,13 +130,26 @@ export default {
           {{hasAudio(i)?'Переозвучить':'Озвучить'}}
         </button>
       </div>
-      <section v-if="state.rows[i].takes?.length && row.text===state.rows[i].text && row.speaker===(state.rows[i].speaker||'')">
+      <small v-if="state.rows[i].takes?.length && (row.text!==state.rows[i].text || row.speaker!==(state.rows[i].speaker||''))">
+        Текст или голос изменён. Сохраните правки и запишите новые дубли для сравнения.
+      </small>
+      <section v-else-if="state.rows[i].takes?.length">
         <strong v-if="!hasAudio(i)">Выберите дубль для фрагмента №{{i+1}}</strong>
+        <div class="line comparison-controls">
+          <button class="compare-takes" :disabled="!!blocked || result?.loading" @click="compareTakes(i)">
+            Сравнить с соседями
+          </button>
+          <small v-if="blocked">{{blocked}}</small>
+          <span v-if="result" class="comparison-result" role="status">{{result.text}}</span>
+          <button v-if="result" @click="closeComparison">{{result.loading?'Отменить сравнение':'Закрыть сравнение'}}</button>
+        </div>
         <small>Выбранная запись станет основной. Остальные дубли удалятся.</small>
         <div class="line" v-for="(take,n) in state.rows[i].takes" :key="take">
           <span>Дубль {{n+1}}</span>
+          <strong v-if="result?.winner===take" class="recommended">Рекомендуется</strong>
           <small v-if="state.rows[i].takeInfo?.[take]">{{describeTake(state.rows[i].takeInfo[take])}}</small>
           <audio controls preload="none" @play="playOne($event)" :src="'/'+state.id+'/'+take"></audio>
+          <button v-if="!inputs.error" class="context-play" :disabled="locked(i)" @click="playContext(take)">Слушать в контексте</button>
           <button :disabled="state.active" @click="chooseTake(i,take)">Выбрать дубль {{n+1}}</button>
         </div>
       </section>
@@ -147,9 +166,22 @@ export default {
       fragments.set(props.i, elements)
     })
     onUnmounted(() => {
+      if (comparison.value?.index === props.i) closeComparison()
       if (fragments.get(props.i) === elements) fragments.delete(props.i)
     })
+    const inputs = computed(() => comparisonInputs(model.state, model.drafts, props.i))
     return {
+      inputs, compareTakes, closeComparison,
+      result: computed(() => comparison.value?.index === props.i ? comparison.value : null),
+      blocked: computed(() => {
+        if (model.state.active || model.batches?.[model.state.id] || model.clearing)
+          return 'Дождитесь завершения озвучки главы.'
+        if (inputs.value.error) return inputs.value.error
+        return inputs.value.neighbors.some(n => n.sameVoice) ? '' : 'Нет соседних записей с этим голосом.'
+      }),
+      playContext(id) {
+        listenContext(props.i, inputs.value.candidates.find(c => c.id === id).src)
+      },
       card,
       text,
       player,
@@ -161,10 +193,9 @@ export default {
       locked,
       hasAudio,
       playOne(event) {
+        if (event.target.paused) return
         stopListening()
-        for (const other of document.querySelectorAll('audio')) {
-          if (other !== event.target && !other.paused) other.pause()
-        }
+        pauseOtherPlayers(event.target)
       },
       generate, chooseTake,
       describeTake({ profile, temperature }) {

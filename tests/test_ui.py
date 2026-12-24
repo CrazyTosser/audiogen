@@ -22,9 +22,12 @@ class StudioUI(unittest.TestCase):
     def test_components(self):
         for width in (1280, 800):
             with self.subTest(width=width):
-                self.run_studio(width)
+                self.run_studio(width, "studio_ui.js", expected_renders=1)
 
-    def run_studio(self, width):
+    def test_intonation(self):
+        self.run_studio(1280, "intonation_ui.js", expected_renders=0)
+
+    def run_studio(self, width, script, expected_renders):
         finished = threading.Event()
         results = []
 
@@ -42,6 +45,10 @@ class StudioUI(unittest.TestCase):
                     return self.send(
                         json.dumps(runtime.snapshot()).encode(), "application/json"
                     )
+                elif self.path.partition("?")[0].endswith(
+                    ("/test-player.wav", "/neighbor.wav", "/take1.wav", "/take2.wav")
+                ):
+                    return self.send(sample.read_bytes(), "audio/wav")
                 elif self.path == "/test-download":
                     target = downloads / "gl-002.mp3"
                     deadline = time.monotonic() + 5
@@ -58,6 +65,8 @@ class StudioUI(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
             root = Path(temp)
+            sample = root / "test-player.wav"
+            render([], sample, None, None)
             downloads = root / "downloads"
             downloads.mkdir()
             profile = root / "profile" / "Default"
@@ -78,7 +87,7 @@ class StudioUI(unittest.TestCase):
             # Exercise the bundled Vue fallback without making external requests.
             policy = """<meta http-equiv="Content-Security-Policy"
                               content="script-src 'self' 'unsafe-eval' 'unsafe-inline'">"""
-            checks = Path(__file__).with_name("studio_ui.js").read_text(encoding="utf8")
+            checks = Path(__file__).with_name(script).read_text(encoding="utf8")
             page.write_text(
                 html.replace("<title>", policy + "<title>").replace(
                     "</html>",
@@ -101,6 +110,7 @@ class StudioUI(unittest.TestCase):
                         [
                             os.environ["AUDIOGEN_CHROME"],
                             "--headless",
+                            "--autoplay-policy=no-user-gesture-required",
                             "--no-first-run",
                             "--disable-background-networking",
                             "--disable-gpu",
@@ -116,7 +126,7 @@ class StudioUI(unittest.TestCase):
                                 finished.wait(30), "Chrome did not report a result"
                             )
                             self.assertEqual(results[0], "Studio UI passed")
-                            speech.assert_called_once()
+                            self.assertEqual(speech.call_count, expected_renders)
                         finally:
                             chrome.terminate()
                 finally:

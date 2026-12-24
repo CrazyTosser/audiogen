@@ -1,6 +1,6 @@
 import { model, state } from '../core.js'
 import {
-  ready, locked, chosen, adjacent, listen, stopListening, generate, mergeRows, checkpoint, restore,
+  ready, locked, chosen, adjacent, listen, pauseListening, stopListening, generate, mergeRows, checkpoint, restore,
 } from '../editor.js'
 import { cancelJob } from '../queue.js'
 import { computed, onUnmounted } from '../vue.js'
@@ -13,8 +13,9 @@ export default {
         {{model.message}}
       </span>
       <button id="listen" :hidden="chosen.length<2" @click="listen">
-        {{model.listenLabel||'▶ Прослушать подряд ('+chosen.length+')'}}
+        ▶ Прослушать подряд ({{chosen.length}})
       </button>
+      <button id="pauseListen" :hidden="!model.listenLabel" @click="pauseListening">{{model.listenLabel}}</button>
       <button id="stopListen" :hidden="!model.listenLabel" @click="stopListening()">■ Стоп</button>
       <button
         class="cancel"
@@ -67,6 +68,7 @@ export default {
       chosen,
       adjacent,
       listen,
+      pauseListening,
       stopListening,
       generate,
       mergeRows,

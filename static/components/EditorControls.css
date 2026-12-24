@@ -27,6 +27,6 @@
   color: #fff;
   background: #17604d;
 }
-.editor-controls:has(#stopListen:not([hidden])) > button:not(#listen, #stopListen) {
+.editor-controls:has(#stopListen:not([hidden])) > button:not(#listen, #pauseListen, #stopListen) {
   display: none;
 }
