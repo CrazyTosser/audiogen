@@ -29,12 +29,19 @@ class Regression(unittest.TestCase):
         self.addCleanup(replacement.stop)
 
     def chapter(self, n):
-        return projects.chapter_state(Path("test.fb2"), settings.VOICES[0], n, {}, sha256(b"book"),
-                                    lambda: [dict(text=t, gap=0) for t in ("замок", "дом", "сад")])
+        return projects.chapter_state(
+            Path("test.fb2"),
+            settings.VOICES[0],
+            n,
+            {},
+            sha256(b"book"),
+            lambda: [dict(text=t, gap=0) for t in ("замок", "дом", "сад")],
+        )
 
     def test_other_tab_refreshes_cached_audio(self):
         def generate(folder, voice, i, row):
             write_wav(projects.recording(folder, i, row))
+
         with patch.object(synthesis, "generate", side_effect=generate) as gen:
             first = self.chapter(1)
             second = api.dispatch("generate", self.chapter(2))
@@ -48,12 +55,21 @@ class Regression(unittest.TestCase):
 
     def test_retry_while_another_job_is_pending(self):
         jobs = []
+
         def generate(folder, voice, i, row):
             if i in failing:
                 raise RuntimeError(str(i))
             write_wav(projects.recording(folder, i, row))
+
         failing = {0, 1}
-        with patch.object(runtime.background, "submit", side_effect=lambda *args: jobs.append(args)), patch.object(synthesis, "generate", side_effect=generate):
+        with (
+            patch.object(
+                runtime.background,
+                "submit",
+                side_effect=lambda *args: jobs.append(args),
+            ),
+            patch.object(synthesis, "generate", side_effect=generate),
+        ):
             data = self.chapter(1)
             for i in range(3):
                 data = api.dispatch("enqueue", dict(data, index=i))
@@ -74,27 +90,52 @@ class Regression(unittest.TestCase):
         data = b"ab" * 40001
         write_wav(src, data)
         read = wave.Wave_read.readframes
+
         def bounded(stream, count):
             self.assertLessEqual(count, 16384)
             return read(stream, count)
+
         with patch.object(wave.Wave_read, "readframes", bounded):
             neural.join([src, src], dest, [5, 0])
         with wave.open(str(dest)) as stream:
-            self.assertEqual(stream.readframes(stream.getnframes()), data + bytes(10) + data)
+            self.assertEqual(
+                stream.readframes(stream.getnframes()), data + bytes(10) + data
+            )
         src.write_bytes(src.read_bytes()[:-2])
         with self.assertRaises(ValueError):
             neural.join([src], dest)
 
     def test_http_limits(self):
-        with StudioServer(("127.0.0.1", 0), Handler, limit=2) as server, patch.object(Handler, "timeout", 0.3):
+        with (
+            StudioServer(("127.0.0.1", 0), Handler, limit=2) as server,
+            patch.object(Handler, "timeout", 0.3),
+        ):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                for path, mime in [("/library", "application/json"), ("/upload", "application/octet-stream")]:
-                    for length, status in [("-1", 400), ("0", 400), ("bad", 400), ("99999999", 413), ("2", 408)]:
-                        client = http.client.HTTPConnection(*server.server_address, timeout=3)
+                for path, mime in [
+                    ("/library", "application/json"),
+                    ("/upload", "application/octet-stream"),
+                ]:
+                    for length, status in [
+                        ("-1", 400),
+                        ("0", 400),
+                        ("bad", 400),
+                        ("99999999", 413),
+                        ("2", 408),
+                    ]:
+                        client = http.client.HTTPConnection(
+                            *server.server_address, timeout=3
+                        )
                         try:
-                            client.request("POST", path, headers={"Content-Type": mime, "Content-Length": length})
+                            client.request(
+                                "POST",
+                                path,
+                                headers={
+                                    "Content-Type": mime,
+                                    "Content-Length": length,
+                                },
+                            )
                             with client.getresponse() as response:
                                 self.assertEqual(response.status, status)
                                 response.read()
@@ -106,15 +147,19 @@ class Regression(unittest.TestCase):
 
     def test_server_releases_slot(self):
         entered, release = threading.Event(), threading.Event()
+
         class Blocking(Handler):
             def handle(self):
                 entered.set()
                 release.wait(3)
+
         with StudioServer(("127.0.0.1", 0), Blocking, limit=1) as server:
-            with socket.create_connection(server.server_address, timeout=2) as first:
+            with socket.create_connection(server.server_address, timeout=2):
                 server.handle_request()
                 self.assertTrue(entered.wait(2))
-                with socket.create_connection(server.server_address, timeout=2) as extra:
+                with socket.create_connection(
+                    server.server_address, timeout=2
+                ) as extra:
                     server.handle_request()
                     self.assertEqual(extra.recv(1), b"")
                 release.set()

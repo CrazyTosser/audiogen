@@ -2,7 +2,8 @@
 !audiogen.py
 !neural.py
 !preparation.py
-!requirements-text.txt
+!pyproject.toml
+!uv.lock
 !prosody.py
 !studio.py
 !studio_app/

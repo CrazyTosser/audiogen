@@ -3,14 +3,6 @@ import logging
 import os
 import time
 
-log = logging.getLogger("audiogen")
-if not log.handlers:
-    handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s pid=%(process)d %(threadName)s %(message)s"))
-    log.addHandler(handler)
-    log.propagate = False
-log.setLevel(os.getenv("AUDIOGEN_LOG_LEVEL", "DEBUG").upper())
-
 import re
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from contextlib import ExitStack
@@ -26,6 +18,18 @@ import wave
 
 from audiogen import chapters
 
+log = logging.getLogger("audiogen")
+if not log.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s %(levelname)s pid=%(process)d %(threadName)s %(message)s"
+        )
+    )
+    log.addHandler(handler)
+    log.propagate = False
+log.setLevel(os.getenv("AUDIOGEN_LOG_LEVEL", "DEBUG").upper())
+
 MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
 WEIGHTS = Path("/models/qwen")
 STYLE = (
@@ -34,14 +38,27 @@ STYLE = (
     "Use clear diction, restrained expression and natural sentence intonation. "
     "Keep vowels brief, including in short phrases. Do not dramatize or sing."
 )
-SAMPLING = dict(temperature=0.65, top_p=0.9, subtalker_temperature=0.7,
-                subtalker_top_p=0.9, non_streaming_mode=True)
+SAMPLING = dict(
+    temperature=0.65,
+    top_p=0.9,
+    subtalker_temperature=0.7,
+    subtalker_top_p=0.9,
+    non_streaming_mode=True,
+)
 
 
 PROFILES = {
-    "narrator": (.5, .9, "Use a calm conversational narrator's voice with natural pauses."),
-    "stable": (.3, .8, "Keep expression minimal and the pace even."),
-    "expressive": (.65, .9, "Allow subtle natural breathing and emotion appropriate to the scene."),
+    "narrator": (
+        0.5,
+        0.9,
+        "Use a calm conversational narrator's voice with natural pauses.",
+    ),
+    "stable": (0.3, 0.8, "Keep expression minimal and the pace even."),
+    "expressive": (
+        0.65,
+        0.9,
+        "Allow subtle natural breathing and emotion appropriate to the scene.",
+    ),
 }
 
 
@@ -49,14 +66,18 @@ def check_weights():
     required = ("config.json", "generation_config.json", "speech_tokenizer/config.json")
     missing = [name for name in required if not (WEIGHTS / name).is_file()]
     for folder in (WEIGHTS, WEIGHTS / "speech_tokenizer"):
-        if not any(p.is_file() and p.stat().st_size for pattern in ("*.safetensors", "*.bin")
-                   for p in folder.glob(pattern)):
+        if not any(
+            p.is_file() and p.stat().st_size
+            for pattern in ("*.safetensors", "*.bin")
+            for p in folder.glob(pattern)
+        ):
             missing.append(str(folder / "*.safetensors"))
     if missing:
         raise FileNotFoundError(
             f"Модель Qwen недоступна в {WEIGHTS}. Не найдены файлы: {', '.join(missing)}. "
             "Проверьте подключение /models в Docker Compose. AUDIOGEN_MODELS_DIR должен "
-            "указывать на папку, содержащую qwen. Если весов нет, выполните docker compose run --rm download.")
+            "указывать на папку, содержащую qwen. Если весов нет, выполните docker compose run --rm download."
+        )
 
 
 def initialize(index, attention=None):
@@ -65,8 +86,11 @@ def initialize(index, attention=None):
     gpu_index = index
     import torch
     from qwen_tts import Qwen3TTSModel
+
     if not torch.cuda.is_available() or torch.cuda.device_count() <= index:
-        raise RuntimeError(f"CUDA worker {index} unavailable, visible GPUs: {torch.cuda.device_count()}")
+        raise RuntimeError(
+            f"CUDA worker {index} unavailable, visible GPUs: {torch.cuda.device_count()}"
+        )
     torch.cuda.set_device(index)
     torch.set_num_threads(2)
     attention = attention or os.getenv("AUDIOGEN_ATTN", "sdpa")
@@ -74,17 +98,30 @@ def initialize(index, attention=None):
         raise ValueError("AUDIOGEN_ATTN must be sdpa, eager or flash_attention_2")
     log.debug("model.load gpu=%s device=%s", index, torch.cuda.get_device_name(index))
     model = Qwen3TTSModel.from_pretrained(
-        str(WEIGHTS), device_map=f"cuda:{index}", dtype=torch.bfloat16,
-        attn_implementation=attention, local_files_only=True)
+        str(WEIGHTS),
+        device_map=f"cuda:{index}",
+        dtype=torch.bfloat16,
+        attn_implementation=attention,
+        local_files_only=True,
+    )
     core = model.model
     core.eval()
     for name, module in (("generator", core), ("codec", core.speech_tokenizer.model)):
         devices = {str(param.device) for param in module.parameters()}
         if devices != {f"cuda:{index}"}:
             raise RuntimeError(f"{name} expected cuda:{index}, found {devices}")
-        log.info("model.device gpu=%d component=%s dtype=%s", index, name, next(module.parameters()).dtype)
-    log.info("model.ready gpu=%s attention=%s allocated_mib=%.0f", index, attention,
-             torch.cuda.memory_allocated(index) / 2**20)
+        log.info(
+            "model.device gpu=%d component=%s dtype=%s",
+            index,
+            name,
+            next(module.parameters()).dtype,
+        )
+    log.info(
+        "model.ready gpu=%s attention=%s allocated_mib=%.0f",
+        index,
+        attention,
+        torch.cuda.memory_allocated(index) / 2**20,
+    )
 
 
 def narration_prompt(text):
@@ -95,18 +132,26 @@ def narration_prompt(text):
         word = plain(marked)
         if "\u0301" in marked:
             pos = marked.index("\u0301") - 1
-        elif re.fullmatch(r"к[эе]мбридж(?:а|у|е|ем|ом|ский|ская|ское|ского|ском|ские|ских)?", word, re.I):
+        elif re.fullmatch(
+            r"к[эе]мбридж(?:а|у|е|ем|ом|ский|ская|ское|ского|ском|ские|ских)?",
+            word,
+            re.I,
+        ):
             pos = 1
         else:
             continue
         if pos < 0 or word[pos].lower() not in "аеёиоуыэюя":
             continue
-        syllable = len(re.findall("[аеёиоуыэюя]", word[:pos+1], re.I))
+        syllable = len(re.findall("[аеёиоуыэюя]", word[: pos + 1], re.I))
         if len(re.findall("[аеёиоуыэюя]", word, re.I)) > 1:
             hints.append(f"{word}: stress syllable {syllable}")
     style = STYLE
     if hints:
-        style += " Keep the same pace and vowel length. Russian word stress in reading order: " + "; ".join(hints) + "."
+        style += (
+            " Keep the same pace and vowel length. Russian word stress in reading order: "
+            + "; ".join(hints)
+            + "."
+        )
     return plain(text).strip(), style
 
 
@@ -123,7 +168,7 @@ def speech_limits(text, syllables):
     # Leave room for deliberate reading, pauses, and non-Cyrillic names.
     letters = sum(c.isalnum() for c in text)
     pauses = len(re.findall(r"[.,!?;:…—]+", text))
-    seconds = max(4.5, 1.8 + .43 * max(syllables, letters / 3) + .4 * pauses)
+    seconds = max(4.5, 1.8 + 0.43 * max(syllables, letters / 3) + 0.4 * pauses)
     # 12.5 codec frames/s. A capped take should exceed the acceptance
     # threshold even after the decoder drops the last frame.
     return seconds, int((seconds + 1) * 12.5) + 1
@@ -135,67 +180,103 @@ def generation_options(text, profile, temperature, guard):
     options = dict(SAMPLING)
     if profile:
         default_temp, top_p, instruction = PROFILES[profile]
-        options.update(temperature=default_temp if temperature is None else temperature, top_p=top_p)
+        options.update(
+            temperature=default_temp if temperature is None else temperature,
+            top_p=top_p,
+        )
         style += " " + instruction
     if guard:
         options["max_new_tokens"] = tokens
     return text, style, syllables, short, limit, options
 
 
-def render_qwen(text, speaker, job="", *, generate=None, first_take=None, guard=False, profile=None, temperature=None):
+def render_qwen(
+    text,
+    speaker,
+    job="",
+    *,
+    generate=None,
+    first_take=None,
+    guard=False,
+    profile=None,
+    temperature=None,
+):
     import numpy as np
+
     if generate is None:
         generate = model.generate_custom_voice
-    text, style, syllables, short, limit, options = generation_options(text, profile, temperature, guard)
-    target = .20 + .24 * syllables
+    text, style, syllables, short, limit, options = generation_options(
+        text, profile, temperature, guard
+    )
+    target = 0.20 + 0.24 * syllables
     attempts = 3 if short or guard else 1
     best = None
     for attempt in range(attempts):
-        log.debug("tts.attempt job=%s attempt=%d short=%s", job, attempt+1, short)
+        log.debug("tts.attempt job=%s attempt=%d short=%s", job, attempt + 1, short)
         if attempt == 0 and first_take is not None:
             samples, rate = first_take
         else:
             audio, rate = generate(
-                text=text, language="Russian", speaker=speaker, instruct=style, **options)
+                text=text,
+                language="Russian",
+                speaker=speaker,
+                instruct=style,
+                **options,
+            )
             samples = audio[0]
         log.debug("tts.output job=%s samples=%d rate=%d", job, samples.size, rate)
         if rate <= 0 or not samples.size or not np.isfinite(samples).all():
             continue
         if guard and samples.size / rate > limit:
-            log.warning("tts.too_long job=%s attempt=%d/%d seconds=%.2f limit=%.2f tokens=%d",
-                        job, attempt+1, attempts, samples.size / rate, limit, options["max_new_tokens"])
+            log.warning(
+                "tts.too_long job=%s attempt=%d/%d seconds=%.2f limit=%.2f tokens=%d",
+                job,
+                attempt + 1,
+                attempts,
+                samples.size / rate,
+                limit,
+                options["max_new_tokens"],
+            )
             continue
         if not short:
             return samples, rate
         # Ignore silence at the edges when comparing takes. Keep a margin
         # for quiet consonants and never cut the voiced part to a time limit.
         magnitude = np.abs(samples)
-        active = np.flatnonzero(magnitude > max(.0001, magnitude.max() * .006))
+        active = np.flatnonzero(magnitude > max(0.0001, magnitude.max() * 0.006))
         if not active.size:
             continue
         start, stop = int(active[0]), int(active[-1]) + 1
         duration = (stop - start) / rate
         if guard and duration > max(1.25, 2 * target):
-            log.warning("tts.short_stretched job=%s attempt=%d/%d seconds=%.2f",
-                        job, attempt+1, attempts, duration)
+            log.warning(
+                "tts.short_stretched job=%s attempt=%d/%d seconds=%.2f",
+                job,
+                attempt + 1,
+                attempts,
+                duration,
+            )
             continue
-        if duration < .09 * syllables:
+        if duration < 0.09 * syllables:
             continue
         log.debug("tts.duration job=%s seconds=%.3f target=%.3f", job, duration, target)
         score = abs(duration - target)
         if best is None or score < best[0]:
-            best = score, samples[max(0, start - rate // 16):stop + rate // 10], rate
-        if target * .55 <= duration <= target * 1.35:
+            best = score, samples[max(0, start - rate // 16) : stop + rate // 10], rate
+        if target * 0.55 <= duration <= target * 1.35:
             break
     if best is None:
         if guard:
-            raise ValueError(f"Нет подходящего дубля после {attempts} попыток (лимит {limit:.1f} с)")
+            raise ValueError(
+                f"Нет подходящего дубля после {attempts} попыток (лимит {limit:.1f} с)"
+            )
         raise ValueError("Invalid or empty speech")
     return best[1], best[2]
 
 
 def synthesize_pair(jobs, profile, *, generate):
     import torch
+
     start = time.monotonic()
     torch.cuda.reset_peak_memory_stats(gpu_index)
     prompts = [generation_options(text, profile, None, True) for text, _, _ in jobs]
@@ -204,9 +285,13 @@ def synthesize_pair(jobs, profile, *, generate):
     first = [None, None]
     with torch.inference_mode():
         try:
-            waves, rate = generate(text=[p[0] for p in prompts], language=["Russian"] * 2,
-                                   speaker=[j[2] for j in jobs], instruct=[p[1] for p in prompts],
-                                   **options)
+            waves, rate = generate(
+                text=[p[0] for p in prompts],
+                language=["Russian"] * 2,
+                speaker=[j[2] for j in jobs],
+                instruct=[p[1] for p in prompts],
+                **options,
+            )
             if len(waves) != 2:
                 raise ValueError("Incomplete SDPA batch")
             first = [(samples, rate) for samples in waves]
@@ -217,7 +302,13 @@ def synthesize_pair(jobs, profile, *, generate):
         audio, errors = [], []
         for args, take in zip(jobs, first):
             try:
-                result = synthesize(*args, profile, generate=generate, first_take=take, batch_start=start)
+                result = synthesize(
+                    *args,
+                    profile,
+                    generate=generate,
+                    first_take=take,
+                    batch_start=start,
+                )
                 audio.append(result["audio"])
                 errors.append(None)
             except Exception as exc:
@@ -226,34 +317,71 @@ def synthesize_pair(jobs, profile, *, generate):
     elapsed = time.monotonic() - start
     total = sum(audio)
     log.info("sdpa.saved gpu=%d audio=%.2f elapsed=%.2f", gpu_index, total, elapsed)
-    return dict(gpu=gpu_index, pid=os.getpid(), audio=round(total, 2), elapsed=round(elapsed, 2),
-                peak=round(torch.cuda.max_memory_allocated(gpu_index)/2**20),
-                rtf=round(elapsed/total, 3) if total else None, errors=errors)
+    return dict(
+        gpu=gpu_index,
+        pid=os.getpid(),
+        audio=round(total, 2),
+        elapsed=round(elapsed, 2),
+        peak=round(torch.cuda.max_memory_allocated(gpu_index) / 2**20),
+        rtf=round(elapsed / total, 3) if total else None,
+        errors=errors,
+    )
 
 
-def synthesize(text, path, speaker, profile=None, temperature=None, *, generate=None, first_take=None, batch_start=None):
+def synthesize(
+    text,
+    path,
+    speaker,
+    profile=None,
+    temperature=None,
+    *,
+    generate=None,
+    first_take=None,
+    batch_start=None,
+):
     import soundfile as sf
+
     start = time.monotonic()
     log.debug("tts.start path=%s voice=%s chars=%d", path, speaker, len(text))
     import torch
+
     if batch_start is None:
         torch.cuda.reset_peak_memory_stats(gpu_index)
     else:
         start = batch_start
     with torch.inference_mode():
-        samples, rate = render_qwen(text, speaker, path.name, guard=True, generate=generate,
-                                    profile=profile, temperature=temperature, first_take=first_take)
+        samples, rate = render_qwen(
+            text,
+            speaker,
+            path.name,
+            guard=True,
+            generate=generate,
+            profile=profile,
+            temperature=temperature,
+            first_take=first_take,
+        )
     temp = path.with_suffix(".tmp.wav")
     sf.write(temp, samples, rate, subtype="PCM_16")
     temp.replace(path)
     elapsed = time.monotonic() - start
     duration = len(samples) / rate
-    log.info("tts.saved path=%s duration=%.3f elapsed=%.3f gpu=%d rtf=%.2f peak_mib=%.0f",
-             path, duration, elapsed, gpu_index, elapsed / duration,
-             torch.cuda.max_memory_allocated(gpu_index) / 2**20)
-    return dict(gpu=gpu_index, pid=os.getpid(), audio=round(duration, 2), elapsed=round(elapsed, 2),
-                peak=round(torch.cuda.max_memory_allocated(gpu_index)/2**20), rtf=round(elapsed/duration, 2))
-
+    log.info(
+        "tts.saved path=%s duration=%.3f elapsed=%.3f gpu=%d rtf=%.2f peak_mib=%.0f",
+        path,
+        duration,
+        elapsed,
+        gpu_index,
+        elapsed / duration,
+        torch.cuda.max_memory_allocated(gpu_index) / 2**20,
+    )
+    return dict(
+        gpu=gpu_index,
+        pid=os.getpid(),
+        audio=round(duration, 2),
+        elapsed=round(elapsed, 2),
+        peak=round(torch.cuda.max_memory_allocated(gpu_index) / 2**20),
+        rtf=round(elapsed / duration, 2),
+    )
 
 
 def join(parts, target, gaps=None):
@@ -277,7 +405,9 @@ def join(parts, target, gaps=None):
                     remaining -= len(chunk) // frame_size
                 if gaps and i + 1 < len(parts):
                     frames = round(src.getframerate() * gaps[i] / 1000)
-                    out.writeframes(bytes(frames * src.getnchannels() * src.getsampwidth()))
+                    out.writeframes(
+                        bytes(frames * src.getnchannels() * src.getsampwidth())
+                    )
     temp.replace(target)
     log.debug("join.done target=%s", target)
 
@@ -292,8 +422,10 @@ def dispatch(tasks, pools, db):
         while idle and pending:
             pool = idle.pop()
             task, attempt = pending.popleft()
-            db.execute("UPDATE fragments SET status='running', attempts=?, error=NULL WHERE name=?",
-                       (attempt, task[1].name))
+            db.execute(
+                "UPDATE fragments SET status='running', attempts=?, error=NULL WHERE name=?",
+                (attempt, task[1].name),
+            )
             db.commit()
             log.debug("dispatch.start file=%s attempt=%d", task[1].name, attempt)
             running[pool.submit(synthesize, *task)] = pool, task, attempt
@@ -313,8 +445,10 @@ def dispatch(tasks, pools, db):
                 status = "failed"
                 failed.append(name)
             log.debug("dispatch.result file=%s status=%s error=%r", name, status, error)
-            db.execute("UPDATE fragments SET status=?, error=? WHERE name=?",
-                       (status, repr(error) if error else None, name))
+            db.execute(
+                "UPDATE fragments SET status=?, error=? WHERE name=?",
+                (status, repr(error) if error else None, name),
+            )
             db.commit()
     if failed:
         raise RuntimeError(f"Ошибки синтеза {failed}, см. queue.sqlite")
@@ -323,9 +457,15 @@ def dispatch(tasks, pools, db):
 def run(book, speaker, output, pauses=None):
     rules = dictionary(book.with_suffix(".json"))
     revision = (WEIGHTS / "revision.txt").read_text().strip()
-    version = b"".join(Path(__file__).with_name(f).read_bytes()
-                       for f in ("audiogen.py", "preparation.py", "prosody.py", "neural.py"))
-    key = sha256(book.read_bytes() + version + repr((revision, speaker, STYLE, SAMPLING, rules)).encode()).hexdigest()[:12]
+    version = b"".join(
+        Path(__file__).with_name(f).read_bytes()
+        for f in ("audiogen.py", "preparation.py", "prosody.py", "neural.py")
+    )
+    key = sha256(
+        book.read_bytes()
+        + version
+        + repr((revision, speaker, STYLE, SAMPLING, rules)).encode()
+    ).hexdigest()[:12]
     dest = output / f"{book.stem}_{speaker}_{key}"
     cache = dest / "parts"
     cache.mkdir(parents=True, exist_ok=True)
@@ -342,7 +482,11 @@ def run(book, speaker, output, pauses=None):
         has_text = True
         marker = cache / f"{n}.json"
         manifest = json.dumps(items, ensure_ascii=False)
-        if target.exists() and marker.exists() and marker.read_text(encoding="utf8") == manifest:
+        if (
+            target.exists()
+            and marker.exists()
+            and marker.read_text(encoding="utf8") == manifest
+        ):
             continue
         parts = []
         plan[target] = (parts, [gap for _, gap in items], marker, manifest)
@@ -359,12 +503,22 @@ def run(book, speaker, output, pauses=None):
         db.execute("""CREATE TABLE IF NOT EXISTS fragments (
             name TEXT PRIMARY KEY, text TEXT, status TEXT, attempts INTEGER, error TEXT)""")
         db.execute("UPDATE fragments SET status='done', error=NULL")
-        db.executemany("INSERT OR REPLACE INTO fragments VALUES (?, ?, 'pending', 0, NULL)",
-                       [(path.name, text) for text, path, _ in tasks])
+        db.executemany(
+            "INSERT OR REPLACE INTO fragments VALUES (?, ?, 'pending', 0, NULL)",
+            [(path.name, text) for text, path, _ in tasks],
+        )
         db.commit()
-        pools = [stack.enter_context(ProcessPoolExecutor(
-            1, mp_context=multiprocessing.get_context("spawn"),
-            initializer=initialize, initargs=(i,))) for i in range(min(2, len(tasks)))]
+        pools = [
+            stack.enter_context(
+                ProcessPoolExecutor(
+                    1,
+                    mp_context=multiprocessing.get_context("spawn"),
+                    initializer=initialize,
+                    initargs=(i,),
+                )
+            )
+            for i in range(min(2, len(tasks)))
+        ]
         dispatch(tasks, pools, db)
     for target, (parts, gaps, marker, manifest) in plan.items():
         marker.unlink(missing_ok=True)
@@ -386,6 +540,7 @@ def split_take(source, texts, destinations):
     """Match phrase breaks by voiced time. Reject uncertain cuts before writing."""
     from array import array
     from itertools import groupby
+
     with wave.open(str(source)) as src:
         params = src.getparams()
         if params.nchannels != 1 or params.sampwidth != 2:
@@ -393,15 +548,17 @@ def split_take(source, texts, destinations):
         raw = src.readframes(params.nframes)
     samples = array("h", raw)
     step = params.framerate // 100
-    levels = [max(map(abs, samples[i:i+step])) for i in range(0, len(samples), step)]
-    threshold = max(12, max(levels, default=0) * .012)
+    levels = [
+        max(map(abs, samples[i : i + step])) for i in range(0, len(samples), step)
+    ]
+    threshold = max(12, max(levels, default=0) * 0.012)
     pauses, voiced = [], 0
     for quiet, group in groupby(range(len(levels)), lambda i: levels[i] <= threshold):
         frames = list(group)
         if not quiet:
             voiced += len(frames)
-        elif len(frames) >= 12 and frames[0] and frames[-1]+1 < len(levels):
-            pauses.append((voiced, frames[0], frames[-1]+1))
+        elif len(frames) >= 12 and frames[0] and frames[-1] + 1 < len(levels):
+            pauses.append((voiced, frames[0], frames[-1] + 1))
 
     weights = [max(1, len(re.findall("[аеёиоуыэюяa-z]", text, re.I))) for text in texts]
     total = sum(weights)
@@ -413,31 +570,41 @@ def split_take(source, texts, destinations):
     for i, weight in enumerate(weights[:-1]):
         elapsed += weight
         expected = voiced * elapsed / total
-        tolerance = min(90, max(17, voiced * .08), .45 * voiced * min(elapsed, total-elapsed) / total)
-        candidates = [(v, a, b) for v, a, b in pauses if a > start and abs(v-expected) <= tolerance]
+        tolerance = min(
+            90,
+            max(17, voiced * 0.08),
+            0.45 * voiced * min(elapsed, total - elapsed) / total,
+        )
+        candidates = [
+            (v, a, b)
+            for v, a, b in pauses
+            if a > start and abs(v - expected) <= tolerance
+        ]
         if len(candidates) != 1:
             raise ValueError(error)
         v, a, b = candidates[0]
-        if not .48 <= (v-last)*total/(weight*voiced) <= 1.85:
+        if not 0.48 <= (v - last) * total / (weight * voiced) <= 1.85:
             raise ValueError(error)
         # Keep 40 ms on each side. The editor adds the configured gap at join.
-        spans.append((start, a+4))
-        start, last = b-4, v
-    if not .48 <= (voiced-last)*total/(weights[-1]*voiced) <= 1.85:
+        spans.append((start, a + 4))
+        start, last = b - 4, v
+    if not 0.48 <= (voiced - last) * total / (weights[-1] * voiced) <= 1.85:
         raise ValueError(error)
     spans.append((start, len(levels)))
     log.debug("continuous.split frames_10ms=%s", spans)
     for path, (a, b) in zip(destinations, spans, strict=True):
         with wave.open(str(path), "wb") as out:
             out.setparams(params)
-            out.writeframes(raw[a*step*2:b*step*2])
+            out.writeframes(raw[a * step * 2 : b * step * 2])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["download", "check", "read", "preview"])
     parser.add_argument("book", nargs="?", type=Path, default=Path("/demo.fb2"))
-    parser.add_argument("--speaker", choices=["Ryan", "Vivian", "Aiden", "Serena"], default="Ryan")
+    parser.add_argument(
+        "--speaker", choices=["Ryan", "Vivian", "Aiden", "Serena"], default="Ryan"
+    )
     parser.add_argument("--no-stress", action="store_true", help=argparse.SUPPRESS)
     for kind, ms in DEFAULTS.items():
         parser.add_argument("--pause-" + kind, type=int, default=ms, metavar="MS")
@@ -447,6 +614,7 @@ if __name__ == "__main__":
         parser.error("Допустимая пауза от 0 до 10000 мс")
     if args.action == "download":
         from huggingface_hub import model_info, snapshot_download
+
         revision = model_info(MODEL).sha
         marker = WEIGHTS / "revision.txt"
         marker.unlink(missing_ok=True)
@@ -459,6 +627,7 @@ if __name__ == "__main__":
                 print(f"[{n}-{j}] {text}  [{ms} мс]")
     elif args.action == "check":
         import torch
+
         if torch.cuda.device_count() != 2:
             raise RuntimeError(f"Expected 2 GPUs, got {torch.cuda.device_count()}")
         for i in range(2):

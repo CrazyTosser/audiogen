@@ -16,7 +16,9 @@ from prosody import plain
 
 
 def live(key, i, token):
-    return runtime.batches[key]["tokens"].get(i) == token and runtime.progress[key][i] in ("queued", "running")
+    return runtime.batches[key]["tokens"].get(i) == token and runtime.progress[key][
+        i
+    ] in ("queued", "running")
 
 
 def wait_ready(key, indices, token):
@@ -33,13 +35,19 @@ def take_plan(profile, count, mixed):
         profiles.extend(p for p in ("expressive", "stable", "narrator") if p != profile)
     plan = [dict(profile=p, temperature=neural.PROFILES[p][0]) for p in profiles]
     if mixed:
-        plan.extend([dict(profile="narrator", temperature=.4),
-                     dict(profile="expressive", temperature=.75)])
+        plan.extend(
+            [
+                dict(profile="narrator", temperature=0.4),
+                dict(profile="expressive", temperature=0.75),
+            ]
+        )
     return (plan * count)[:count]
 
 
 def gpu_synthesis(pool, text, target, voice, profile=None, temperature=None):
-    result = pool.submit(neural.synthesize, text, target, voice, profile, temperature).result()
+    result = pool.submit(
+        neural.synthesize, text, target, voice, profile, temperature
+    ).result()
     with runtime.lock:
         runtime.worker_stats[result["gpu"]] = dict(result, completed=time.time())
 
@@ -47,31 +55,46 @@ def gpu_synthesis(pool, text, target, voice, profile=None, temperature=None):
 def generate(folder, voice, i, row):
     key, token = folder.name, row["_token"]
     path = recording(folder, i, row)
-    temp = folder / f".job-{token}-{i+1}.wav"
-    log.debug("worker.wait id=%s run=%d fragment=%d", key, token, i+1)
+    temp = folder / f".job-{token}-{i + 1}.wav"
+    log.debug("worker.wait id=%s run=%d fragment=%d", key, token, i + 1)
     if not wait_ready(key, [i], token):
         return
-    pool = runtime.acquire(row.get('_engine', 'sdpa-b2'))
+    pool = runtime.acquire(row.get("_engine", "sdpa-b2"))
     try:
         with runtime.lock:
             wait_ready(key, [i], token)
             if not live(key, i, token):
                 return
             runtime.progress[key][i] = "running"
-            log.debug("job.running id=%s run=%s fragment=%d voice=%s chars=%d", key, token, i+1, voice, len(row["text"]))
+            log.debug(
+                "job.running id=%s run=%s fragment=%d voice=%s chars=%d",
+                key,
+                token,
+                i + 1,
+                voice,
+                len(row["text"]),
+            )
             notify_queue()
         temp.unlink(missing_ok=True)
         count = row.get("_takes", 1)
         text = row.get("spoken", row["text"])
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             staged = []
-            plan = take_plan(row.get("_profile", "narrator"), count, row.get("_mixed", False))
+            plan = take_plan(
+                row.get("_profile", "narrator"), count, row.get("_mixed", False)
+            )
             for n, params in enumerate(plan):
                 with runtime.lock:
                     if not live(key, i, token):
                         return
-                log.debug("take.start fragment=%d take=%d/%d engine=%s settings=%s",
-                          i+1, n+1, count, row.get("_engine"), params)
+                log.debug(
+                    "take.start fragment=%d take=%d/%d engine=%s settings=%s",
+                    i + 1,
+                    n + 1,
+                    count,
+                    row.get("_engine"),
+                    params,
+                )
                 target = temp if count == 1 else Path(tmp) / f"{n}.wav"
                 if settings.WINDOWS:
                     render([plain(text)], target, voice, 1)
@@ -95,7 +118,9 @@ def generate(folder, voice, i, row):
                     for name in old:
                         (folder / name).unlink(missing_ok=True)
                     runtime.completed(key, i, [folder / name for name in names])
-                    runtime.batches[key]["audio"][i] = path.name if path.exists() else None
+                    runtime.batches[key]["audio"][i] = (
+                        path.name if path.exists() else None
+                    )
                     runtime.batches[key].setdefault("takes", {})[i] = names
                     runtime.batches[key].setdefault("takeInfo", {})[i] = info
                 return
@@ -107,7 +132,7 @@ def generate(folder, voice, i, row):
                 runtime.progress[key][i] = "done"
                 runtime.completed(key, i, [path])
             else:
-                log.debug("job.discard id=%s fragment=%d", key, i+1)
+                log.debug("job.discard id=%s fragment=%d", key, i + 1)
     finally:
         runtime.release(pool)
         temp.unlink(missing_ok=True)
@@ -127,14 +152,20 @@ def tracked(folder, voice, i, row, token):
             if not live(key, i, token):
                 return
             runtime.progress[key][i] = "failed"
-        log.exception("job.failed id=%s fragment=%d", key, i+1)
+        log.exception("job.failed id=%s fragment=%d", key, i + 1)
         raise
     finally:
         with runtime.lock:
             if live(key, i, token):
                 runtime.progress[key][i] = "done"
-            log.debug("job.exit id=%s run=%d fragment=%d status=%s elapsed=%.3f",
-                      key, token, i+1, runtime.progress[key][i], time.monotonic()-start)
+            log.debug(
+                "job.exit id=%s run=%d fragment=%d status=%s elapsed=%.3f",
+                key,
+                token,
+                i + 1,
+                runtime.progress[key][i],
+                time.monotonic() - start,
+            )
             notify_queue()
 
 
@@ -146,10 +177,18 @@ def take_groups(state, selected):
         if groups:
             group = groups[-1]
             prev = rows[group[-1]]
-            if (i == group[-1]+1 and len(group) < 4
-                    and (row.get("speaker") or state["voice"]) == (prev.get("speaker") or state["voice"])
-                    and len(neural.continuous_text([rows[j].get("spoken", rows[j]["text"])
-                                                  for j in group + [i]])) <= 480):
+            if (
+                i == group[-1] + 1
+                and len(group) < 4
+                and (row.get("speaker") or state["voice"])
+                == (prev.get("speaker") or state["voice"])
+                and len(
+                    neural.continuous_text(
+                        [rows[j].get("spoken", rows[j]["text"]) for j in group + [i]]
+                    )
+                )
+                <= 480
+            ):
                 group.append(i)
                 continue
         groups.append([i])
@@ -162,7 +201,11 @@ def work_units(text):
 
 
 def static_groups(state, groups):
-    if settings.WINDOWS or state.get("_engine") != "sdpa-b2" or state.get("_takes", 1) != 1:
+    if (
+        settings.WINDOWS
+        or state.get("_engine") != "sdpa-b2"
+        or state.get("_takes", 1) != 1
+    ):
         return groups
     rows = state["rows"]
     singles = [g[0] for g in groups if len(g) == 1]
@@ -194,16 +237,31 @@ def run_pair(folder, state, indices):
             runtime.progress[key].update(dict.fromkeys(active, "running"))
             notify_queue()
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
-            jobs = [(rows[i].get("spoken", rows[i]["text"]), Path(tmp) / f"{i+1}.wav",
-                     rows[i].get("speaker") or state["voice"]) for i in active]
-            log.info("sdpa.batch id=%s size=%d fragments=%s chars=%s", key, len(active),
-                     [i+1 for i in active], [len(j[0]) for j in jobs])
+            jobs = [
+                (
+                    rows[i].get("spoken", rows[i]["text"]),
+                    Path(tmp) / f"{i + 1}.wav",
+                    rows[i].get("speaker") or state["voice"],
+                )
+                for i in active
+            ]
+            log.info(
+                "sdpa.batch id=%s size=%d fragments=%s chars=%s",
+                key,
+                len(active),
+                [i + 1 for i in active],
+                [len(j[0]) for j in jobs],
+            )
             if len(active) == 2:
-                stats = pool.submit(neural.synthesize_pair, jobs, state["_profile"]).result()
+                stats = pool.submit(
+                    neural.synthesize_pair, jobs, state["_profile"]
+                ).result()
                 errors = stats.pop("errors")
                 with runtime.lock:
                     if stats["audio"]:
-                        runtime.worker_stats[stats["gpu"]] = dict(stats, completed=time.time())
+                        runtime.worker_stats[stats["gpu"]] = dict(
+                            stats, completed=time.time()
+                        )
             else:
                 gpu_synthesis(pool, *jobs[0], state["_profile"])
                 errors = [None]
@@ -239,8 +297,9 @@ def run_take(folder, state, indices, strict):
             batch = runtime.batches[key]
             failures = batch.setdefault("failures", {})
             for i in indices:
-                if (batch["tokens"].get(i) == state["version"]
-                        and runtime.progress[key][i] not in ("done", "cancelled")):
+                if batch["tokens"].get(i) == state["version"] and runtime.progress[key][
+                    i
+                ] not in ("done", "cancelled"):
                     runtime.progress[key][i] = "failed"
                     failures[i] = str(exc) or type(exc).__name__
             if failures:
@@ -266,8 +325,13 @@ def synthesize_group(folder, state, indices, strict):
             log.debug("continuous.fallback id=%s fragments=%s", folder.name, indices)
     for i in indices:
         row = state["rows"][i]
-        tracked(folder, row.get("speaker") or state["voice"], i,
-                dict(row, **{k: v for k, v in state.items() if k.startswith("_")}), state["version"])
+        tracked(
+            folder,
+            row.get("speaker") or state["voice"],
+            i,
+            dict(row, **{k: v for k, v in state.items() if k.startswith("_")}),
+            state["version"],
+        )
 
 
 class SplitError(ValueError):
@@ -281,7 +345,7 @@ def continuous_take(folder, state, indices):
     texts = [rows[i].get("spoken", rows[i]["text"]) for i in indices]
     if not wait_ready(key, indices, token):
         return
-    pool = runtime.acquire(state.get('_engine', 'sdpa-b2'))
+    pool = runtime.acquire(state.get("_engine", "sdpa-b2"))
     try:
         with runtime.lock:
             wait_ready(key, indices, token)
@@ -292,7 +356,9 @@ def continuous_take(folder, state, indices):
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             take = Path(tmp) / "take.wav"
             text = neural.continuous_text(texts)
-            log.debug("continuous.start id=%s fragments=%s voice=%s", key, indices, voice)
+            log.debug(
+                "continuous.start id=%s fragments=%s voice=%s", key, indices, voice
+            )
             if settings.WINDOWS:
                 render([plain(text)], take, voice, 1)
             else:

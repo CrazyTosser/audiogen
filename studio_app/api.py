@@ -7,7 +7,17 @@ from . import runtime
 from . import settings
 from .lexicon import apply_accents, edit_accent
 from .library import books, normalized_rows, prepared
-from .projects import alternatives, chapter_state, clear_audio, load, open_chapter, project_key, recording, save, view
+from .projects import (
+    alternatives,
+    chapter_state,
+    clear_audio,
+    load,
+    open_chapter,
+    project_key,
+    recording,
+    save,
+    view,
+)
 from .queue_manager import cancel, process_chapter, queue_fragments
 from .runtime import notify_queue
 from audiogen import chapters
@@ -34,8 +44,11 @@ def enqueue_book(data):
     chosen = data["chapters"]
     if chosen == "all":
         chosen = list(range(1, len(sections) + 1))
-    if not isinstance(chosen, list) or not chosen or not all(
-            type(n) is int and 1 <= n <= len(sections) for n in chosen):
+    if (
+        not isinstance(chosen, list)
+        or not chosen
+        or not all(type(n) is int and 1 <= n <= len(sections) for n in chosen)
+    ):
         raise ValueError("Выберите главы из этой книги.")
     digest = sha256(raw)
     rules = dictionary(book.with_suffix(".json"))
@@ -43,11 +56,14 @@ def enqueue_book(data):
     result = dict(queued=[], ready=[], active=[], failed={})
     for n in sorted(set(chosen)):
         try:
+
             def prepare():
                 cached = cache / f"{n}.json"
                 if cached.exists():
                     return json.loads(cached.read_text(encoding="utf8"))
-                return [dict(text=t, gap=g) for t, g in fragments(sections[n-1], rules)]
+                return [
+                    dict(text=t, gap=g) for t, g in fragments(sections[n - 1], rules)
+                ]
 
             with runtime.lock:
                 current = chapter_state(book, voice, n, rules, digest, prepare)
@@ -56,13 +72,25 @@ def enqueue_book(data):
                 elif current["compiled"]:
                     result["ready"].append(n)
                 else:
-                    dispatch("enqueue", dict(id=current["id"], version=current["version"], continuous=data.get("continuous", False), **options(data)))
+                    dispatch(
+                        "enqueue",
+                        dict(
+                            id=current["id"],
+                            version=current["version"],
+                            continuous=data.get("continuous", False),
+                            **options(data),
+                        ),
+                    )
                     result["queued"].append(n)
         except Exception as exc:
             log.exception("batch.failed book=%s chapter=%d", book.name, n)
             result["failed"][n] = str(exc) or type(exc).__name__
-    log.debug("batch.result book=%s voice=%s counts=%s", book.name, voice,
-              {k: len(v) for k, v in result.items()})
+    log.debug(
+        "batch.result book=%s voice=%s counts=%s",
+        book.name,
+        voice,
+        {k: len(v) for k, v in result.items()},
+    )
     return result
 
 
@@ -73,8 +101,14 @@ def dispatch(action, data):
         return runtime.set_paused(data.get("paused"))
     if action == "runtime":
         with runtime.lock:
-            return dict(engine="Windows Speech" if settings.WINDOWS else "Qwen3-TTS", started=runtime.started, paused=runtime.paused,
-                        workers=list(runtime.worker_stats.values()), chapters=len(runtime.busy), **runtime.metrics())
+            return dict(
+                engine="Windows Speech" if settings.WINDOWS else "Qwen3-TTS",
+                started=runtime.started,
+                paused=runtime.paused,
+                workers=list(runtime.worker_stats.values()),
+                chapters=len(runtime.busy),
+                **runtime.metrics(),
+            )
     if action == "library":
         return dict(books=list(books()), voices=settings.VOICES)
     if action == "chapters":
@@ -89,13 +123,20 @@ def dispatch(action, data):
         if action == "cancel":
             return cancel(key, data)
         state = load(folder)
-        if (key in runtime.busy and (not runtime.pending_runs[key] or runtime.batches[key]["cancelled"])) or data["version"] != state["version"]:
+        if (
+            key in runtime.busy
+            and (not runtime.pending_runs[key] or runtime.batches[key]["cancelled"])
+        ) or data["version"] != state["version"]:
             raise ValueError("Глава занята или изменена. Обновите страницу.")
         rows = state["rows"]
         if action == "accent":
             if runtime.batches and data.get("scope") == "global":
-                raise ValueError("Дождитесь окончания озвучки перед изменением общего словаря.")
-            if any(batch["book"] == state["book"] for batch in runtime.batches.values()):
+                raise ValueError(
+                    "Дождитесь окончания озвучки перед изменением общего словаря."
+                )
+            if any(
+                batch["book"] == state["book"] for batch in runtime.batches.values()
+            ):
                 raise ValueError("Дождитесь окончания озвучки этой книги.")
             edit_accent(state, data)
             if apply_accents(state):
@@ -116,7 +157,9 @@ def dispatch(action, data):
                 state["checkpoint"] = rows
             else:
                 if key in runtime.busy:
-                    raise ValueError("Этот голос сейчас озвучивает главу. Дождитесь завершения.")
+                    raise ValueError(
+                        "Этот голос сейчас озвучивает главу. Дождитесь завершения."
+                    )
                 if action == "restore":
                     if "checkpoint" not in state:
                         raise ValueError("Нет сохранённой копии.")
@@ -126,14 +169,23 @@ def dispatch(action, data):
                     raw = book.read_bytes()
                     rules = dictionary(book.with_suffix(".json"))
                     n = state["chapter"]
+
                     def project(voice):
                         return project_key(book, voice, n, rules, sha256(raw))
-                    if project(state["voice"]) != key or data["sourceVoice"] not in settings.VOICES:
-                        raise ValueError("Книга или словарь изменены. Откройте главу заново.")
+
+                    if (
+                        project(state["voice"]) != key
+                        or data["sourceVoice"] not in settings.VOICES
+                    ):
+                        raise ValueError(
+                            "Книга или словарь изменены. Откройте главу заново."
+                        )
                     if data["mode"] == "keep":
                         source = load(settings.OUT / project(data["sourceVoice"]))
                         if source["version"] != data["sourceVersion"]:
-                            raise ValueError("Исходная глава изменилась. Откройте её заново.")
+                            raise ValueError(
+                                "Исходная глава изменилась. Откройте её заново."
+                            )
                         replacement = source["rows"]
                     elif data["mode"] == "reset":
                         replacement = normalized_rows(book, raw, rules, n)
@@ -152,15 +204,27 @@ def dispatch(action, data):
                 notify_queue()
             save(folder, state)
             return view(folder, state)
-        occupied = {i for i, job in runtime.progress.get(key, {}).items() if job in ("queued", "running")}
+        occupied = {
+            i
+            for i, job in runtime.progress.get(key, {}).items()
+            if job in ("queued", "running")
+        }
         index = data.get("index")
         if action == "choose-take":
-            if key in runtime.busy or type(index) is not int or not 0 <= index < len(rows):
+            if (
+                key in runtime.busy
+                or type(index) is not int
+                or not 0 <= index < len(rows)
+            ):
                 raise ValueError("Дождитесь завершения озвучки главы.")
             row = rows[index]
             dest = recording(folder, index, row)
             name = data.get("take")
-            if name not in alternatives(dest) or not isinstance(name, str) or name != folder.joinpath(name).name:
+            if (
+                name not in alternatives(dest)
+                or not isinstance(name, str)
+                or name != folder.joinpath(name).name
+            ):
                 raise ValueError("Дубль устарел.")
             (folder / name).replace(dest)
             clear_audio(folder, row.get("slot", index), keep=dest)
@@ -171,63 +235,121 @@ def dispatch(action, data):
                 groups = queue_fragments(folder, state, None, None, False)
                 runtime.background.submit(process_chapter, folder, state, groups, False)
             return view(folder, state)
-        accents_changed = action in ("generate", "enqueue") and key not in runtime.busy and apply_accents(state)
+        accents_changed = (
+            action in ("generate", "enqueue")
+            and key not in runtime.busy
+            and apply_accents(state)
+        )
         group = data.get("group") if action in ("generate", "enqueue") else None
         if group is not None:
-            if (index is not None or not isinstance(group, list) or not 2 <= len(group) <= 4
-                    or not all(type(i) is int and 0 <= i < len(rows) for i in group)
-                    or any(b != a+1 for a, b in zip(group, group[1:]))):
+            if (
+                index is not None
+                or not isinstance(group, list)
+                or not 2 <= len(group) <= 4
+                or not all(type(i) is int and 0 <= i < len(rows) for i in group)
+                or any(b != a + 1 for a, b in zip(group, group[1:]))
+            ):
                 raise ValueError("Выберите от двух до четырёх соседних строк.")
             if len({rows[i].get("speaker") or state["voice"] for i in group}) != 1:
                 raise ValueError("Выберите фрагменты с одним голосом.")
-            if len(neural.continuous_text([rows[i].get("spoken", rows[i]["text"]) for i in group])) > 480:
+            if (
+                len(
+                    neural.continuous_text(
+                        [rows[i].get("spoken", rows[i]["text"]) for i in group]
+                    )
+                )
+                > 480
+            ):
                 raise ValueError("Для одного дубля выберите до 480 символов.")
         if action in ("generate", "enqueue"):
-            if key in runtime.busy and any(index in g for g in runtime.batches[key]["groups"]):
+            if key in runtime.busy and any(
+                index in g for g in runtime.batches[key]["groups"]
+            ):
                 raise ValueError("Дождитесь окончания общего дубля.")
-            if index is not None and (type(index) != int or not 0 <= index < len(rows)):
+            if index is not None and (
+                type(index) is not int or not 0 <= index < len(rows)
+            ):
                 raise ValueError("Неверный номер фрагмента.")
             config = options(data)
             takes = data.get("takes", 1)
             mixed = data.get("mixed", False)
             if type(mixed) is not bool or (mixed and takes == 1):
                 raise ValueError("Смешанный режим доступен для нескольких дублей.")
-            if type(takes) is not int or not 1 <= takes <= 5 or (takes > 1 and index is None):
-                raise ValueError("Для дублей выберите один фрагмент и до пяти вариантов.")
+            if (
+                type(takes) is not int
+                or not 1 <= takes <= 5
+                or (takes > 1 and index is None)
+            ):
+                raise ValueError(
+                    "Для дублей выберите один фрагмент и до пяти вариантов."
+                )
             if index in occupied or (index is None and key in runtime.busy):
                 raise ValueError("Задание уже в очереди.")
         if action == "save":
             new = data["rows"]
-            if len(new) != len(rows) or not all(isinstance(r["text"], str) and plain(r["text"]).strip()
-                    and len(r["text"]) <= 240 and type(r["gap"]) == int and 0 <= r["gap"] <= 10000 for r in new):
-                raise ValueError("Введите от 1 до 240 символов и паузу от 0 до 10000 мс.")
+            if len(new) != len(rows) or not all(
+                isinstance(r["text"], str)
+                and plain(r["text"]).strip()
+                and len(r["text"]) <= 240
+                and type(r["gap"]) is int
+                and 0 <= r["gap"] <= 10000
+                for r in new
+            ):
+                raise ValueError(
+                    "Введите от 1 до 240 символов и паузу от 0 до 10000 мс."
+                )
             new[-1]["gap"] = 0
             if any(r.get("speaker", "") not in ["", *settings.VOICES] for r in new):
                 raise ValueError("Неизвестный голос фрагмента.")
-            updated = [dict(text=r["text"], gap=r["gap"], slot=rows[i].get("slot", i),
-                            speaker=r.get("speaker", ""))
-                       for i, r in enumerate(new)]
-            if occupied and ("merge" in data or len(occupied) == len(rows) or any(
-                    updated[i]["speaker"] != rows[i].get("speaker", "") or
-                    updated[i]["text"] != rows[i]["text"] or updated[i]["gap"] != rows[i]["gap"]
-                    for i in occupied)):
-                raise ValueError("Нельзя менять занятые фрагменты или объединять строки во время озвучки.")
+            updated = [
+                dict(
+                    text=r["text"],
+                    gap=r["gap"],
+                    slot=rows[i].get("slot", i),
+                    speaker=r.get("speaker", ""),
+                )
+                for i, r in enumerate(new)
+            ]
+            if occupied and (
+                "merge" in data
+                or len(occupied) == len(rows)
+                or any(
+                    updated[i]["speaker"] != rows[i].get("speaker", "")
+                    or updated[i]["text"] != rows[i]["text"]
+                    or updated[i]["gap"] != rows[i]["gap"]
+                    for i in occupied
+                )
+            ):
+                raise ValueError(
+                    "Нельзя менять занятые фрагменты или объединять строки во время озвучки."
+                )
             if "merge" in data:
                 indices = data["merge"]
-                if (not isinstance(indices, list) or not 2 <= len(indices) <= len(rows)
-                        or not all(type(i) is int and 0 <= i < len(rows) for i in indices)
-                        or any(b != a + 1 for a, b in zip(indices, indices[1:]))):
+                if (
+                    not isinstance(indices, list)
+                    or not 2 <= len(indices) <= len(rows)
+                    or not all(type(i) is int and 0 <= i < len(rows) for i in indices)
+                    or any(b != a + 1 for a, b in zip(indices, indices[1:]))
+                ):
                     raise ValueError("Выберите соседние фрагменты.")
                 start, end = indices[0], indices[-1]
                 texts = [updated[i]["text"].strip() for i in indices]
                 for i in range(len(texts) - 1):
-                    if texts[i][-1].isalnum() and texts[i+1][0].isupper():
+                    if texts[i][-1].isalnum() and texts[i + 1][0].isupper():
                         texts[i] += "."
                 merged = " ".join(texts)
                 if len(merged) > 240:
-                    raise ValueError(f"После объединения {len(merged)} символов. Максимум 240.")
-                updated[start:end+1] = [dict(text=merged, gap=updated[end]["gap"],
-                                             slot=updated[start]["slot"], speaker=updated[start]["speaker"])]
+                    raise ValueError(
+                        f"После объединения {len(merged)} символов. Максимум 240."
+                    )
+                updated[start : end + 1] = [
+                    dict(
+                        text=merged,
+                        gap=updated[end]["gap"],
+                        slot=updated[start]["slot"],
+                        speaker=updated[start]["speaker"],
+                    )
+                ]
             state["rows"] = updated
             apply_accents(state)
             if data.get("checkpoint"):
@@ -246,10 +368,17 @@ def dispatch(action, data):
             if key in runtime.busy:
                 notify_queue()
             return view(folder, state)
-        state.update(_engine=config["engine"], _profile=config["profile"], _takes=takes, _mixed=mixed)
+        state.update(
+            _engine=config["engine"],
+            _profile=config["profile"],
+            _takes=takes,
+            _mixed=mixed,
+        )
         groups = queue_fragments(folder, state, index, group, data.get("continuous"))
         if action == "enqueue":
-            runtime.background.submit(process_chapter, folder, state, groups, bool(group))
+            runtime.background.submit(
+                process_chapter, folder, state, groups, bool(group)
+            )
             return view(folder, state)
     process_chapter(folder, state, groups, bool(group))
     return view(folder, state)

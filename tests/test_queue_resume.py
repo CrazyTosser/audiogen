@@ -7,7 +7,15 @@ import wave
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from studio_app import api, projects, queue_manager, queue_store, runtime, settings, synthesis
+from studio_app import (
+    api,
+    projects,
+    queue_manager,
+    queue_store,
+    runtime,
+    settings,
+    synthesis,
+)
 
 
 def wav(path):
@@ -26,11 +34,14 @@ class Resume(unittest.TestCase):
         self.enterContext(patch.object(settings, "WINDOWS", True))
         self.executor = self.enterContext(patch.object(runtime, "background", Mock()))
         for name in ("batches", "pending_runs", "errors", "progress", "run", "busy"):
-            self.enterContext(patch.object(runtime, name, set() if name == "busy" else {}))
-        self.state = projects.open_chapter(dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1))
+            self.enterContext(
+                patch.object(runtime, name, set() if name == "busy" else {})
+            )
+        self.state = projects.open_chapter(
+            dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
+        )
         self.key = self.state["id"]
         self.folder = self.root / self.key
-
 
     def restart(self):
         for name in ("batches", "pending_runs", "errors", "progress", "run", "busy"):
@@ -56,9 +67,13 @@ class Resume(unittest.TestCase):
             waiting.set()
             return original(*args)
 
-        with patch.object(synthesis, "wait_ready", observe), patch.object(
-                synthesis, "render", side_effect=lambda text, path, *args: wav(path)) as render, \
-                ThreadPoolExecutor(1) as pool:
+        with (
+            patch.object(synthesis, "wait_ready", observe),
+            patch.object(
+                synthesis, "render", side_effect=lambda text, path, *args: wav(path)
+            ) as render,
+            ThreadPoolExecutor(1) as pool,
+        ):
             future = pool.submit(self.run_restored)
             try:
                 self.assertTrue(waiting.wait(3))
@@ -75,13 +90,18 @@ class Resume(unittest.TestCase):
 
     def test_pause_while_waiting_for_device(self):
         acquired = threading.Event()
+
         def acquire(engine):
             api.dispatch("queue-pause", {"paused": True})
             acquired.set()
             return None
+
         current = api.dispatch("enqueue", dict(self.state, index=0))
-        with patch.object(runtime, "acquire", acquire), patch.object(synthesis, "render") as render, \
-                ThreadPoolExecutor(1) as pool:
+        with (
+            patch.object(runtime, "acquire", acquire),
+            patch.object(synthesis, "render") as render,
+            ThreadPoolExecutor(1) as pool,
+        ):
             future = pool.submit(self.run_restored)
             try:
                 self.assertTrue(acquired.wait(3))
@@ -112,7 +132,9 @@ class Resume(unittest.TestCase):
         self.assertEqual(self.restart(), 1)
         self.assertEqual(runtime.progress[self.key], {1: "queued"})
         self.assertEqual(queue_manager.restore_queue(), 0)
-        with patch.object(synthesis, "render", side_effect=lambda text, path, *args: wav(path)) as render:
+        with patch.object(
+            synthesis, "render", side_effect=lambda text, path, *args: wav(path)
+        ) as render:
             self.run_restored()
         self.assertEqual(render.call_count, 1)
         self.assertTrue((self.folder / "chapter.wav").exists())
@@ -122,7 +144,9 @@ class Resume(unittest.TestCase):
     def test_rerecord_and_mixed_takes(self):
         first = projects.recording(self.folder, 0, self.state["rows"][0])
         wav(first)
-        current = api.dispatch("enqueue", dict(self.state, index=0, engine="faster", profile="stable"))
+        current = api.dispatch(
+            "enqueue", dict(self.state, index=0, engine="faster", profile="stable")
+        )
         current = api.dispatch("enqueue", dict(current, index=1, takes=4, mixed=True))
         current = api.dispatch("checkpoint", current)
         self.assertEqual(self.restart(), 2)
@@ -175,7 +199,9 @@ class Resume(unittest.TestCase):
         self.assertEqual(queue_store.load(self.folder), previous)
 
     def test_write_failure(self):
-        with patch.object(queue_manager.journal, "write", side_effect=OSError("disk full")):
+        with patch.object(
+            queue_manager.journal, "write", side_effect=OSError("disk full")
+        ):
             with self.assertRaises(OSError):
                 api.dispatch("enqueue", self.state)
         self.assertFalse(runtime.busy)
