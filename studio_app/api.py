@@ -18,7 +18,7 @@ from .projects import (
     save,
     view,
 )
-from .queue_manager import cancel, process_chapter, queue_fragments
+from .queue_manager import cancel, process_chapter, queue_assembly, queue_fragments
 from .runtime import notify_queue
 from audiogen import chapters
 from neural import log
@@ -231,9 +231,7 @@ def dispatch(action, data):
             (folder / "chapter.wav").unlink(missing_ok=True)
             state["version"] += 1
             save(folder, state)
-            if all(recording(folder, j, r).exists() for j, r in enumerate(rows)):
-                groups = queue_fragments(folder, state, None, None, False)
-                runtime.background.submit(process_chapter, folder, state, groups, False)
+            queue_assembly(folder, state)
             return view(folder, state)
         accents_changed = (
             action in ("generate", "enqueue")
@@ -375,10 +373,17 @@ def dispatch(action, data):
             _mixed=mixed,
         )
         groups = queue_fragments(folder, state, index, group, data.get("continuous"))
+        if not groups:
+            assembly = queue_assembly(folder, state)
         if action == "enqueue":
-            runtime.background.submit(
-                process_chapter, folder, state, groups, bool(group)
-            )
+            if groups:
+                runtime.background.submit(
+                    process_chapter, folder, state, groups, bool(group)
+                )
             return view(folder, state)
-    process_chapter(folder, state, groups, bool(group))
-    return view(folder, state)
+    if groups:
+        assembly = process_chapter(folder, state, groups, bool(group))
+    if assembly is not None:
+        assembly.result()
+    with runtime.lock:
+        return view(folder, load(folder))

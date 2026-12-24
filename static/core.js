@@ -66,7 +66,8 @@ export async function task(text, fn) {
     status(
       message ||
         model.state?.error ||
-        (model.state?.active ? 'Озвучка в фоне · Другие фрагменты доступны' : 'Сохранено'),
+        (model.state?.assembly ? 'Сборка главы…' :
+          model.state?.active ? 'Озвучка в фоне · Другие фрагменты доступны' : 'Сохранено'),
       !!model.state?.error,
     )
   } catch (e) {

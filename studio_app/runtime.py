@@ -36,6 +36,7 @@ pending_runs = {}
 progress = {}
 errors = {}
 background = ThreadPoolExecutor(4, thread_name_prefix="chapter")
+assembly = ThreadPoolExecutor(1, thread_name_prefix="assembly")
 
 batches = {}
 listeners = set()
@@ -145,6 +146,7 @@ def snapshot():
                 voice=b["voice"],
                 version=b["version"],
                 cancelled=b["cancelled"],
+                assembly=b.get("assembly"),
                 groups=b["groups"].copy(),
                 speakers=b["speakers"].copy(),
                 texts=b["texts"].copy(),

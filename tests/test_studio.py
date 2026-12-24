@@ -1,6 +1,8 @@
 import tempfile
 import unittest
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from hashlib import sha256
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -9,6 +11,91 @@ from unittest.mock import patch
 import neural
 from studio_app import api, lexicon, library, projects, runtime, settings, synthesis
 from studio_app.server import Handler
+from tests.test_queue_resume import QueueCase, wav
+
+
+@contextmanager
+def chapter_pools(workers):
+    # Drain synthesis before shutting down the pool it submits assemblies to.
+    with (
+        ThreadPoolExecutor(1) as assembly,
+        patch.object(runtime, "assembly", assembly),
+        ThreadPoolExecutor(workers) as background,
+        patch.object(runtime, "background", background),
+    ):
+        yield
+
+
+class ChapterBuild(QueueCase):
+    def setUp(self):
+        super().setUp()
+        self.render = self.enterContext(
+            patch.object(
+                synthesis, "render", side_effect=lambda text, path, *args: wav(path)
+            )
+        )
+        self.join = self.enterContext(patch.object(neural, "join", wraps=neural.join))
+
+    def test_only_missing_fragments(self):
+        state = projects.load(self.folder)
+        texts = ["Один.", "Два.", "Три.", "Четыре.", "Пять."]
+        gaps = [100, 200, 300, 400, 0]
+        rows = [dict(text=t, gap=g) for t, g in zip(texts, gaps)]
+        projects.save(self.folder, dict(state, rows=rows))
+        paths = [projects.recording(self.folder, i, row) for i, row in enumerate(rows)]
+        for i in (0, 2, 4):
+            wav(paths[i], size=2400)
+        for continuous in (False, True):
+            with self.subTest(continuous=continuous):
+                current = projects.view(self.folder, projects.load(self.folder))
+                for i in (1, 3):
+                    paths[i].unlink(missing_ok=True)
+                self.render.reset_mock()
+                self.join.reset_mock()
+                result = api.dispatch("generate", dict(current, continuous=continuous))
+                self.assertTrue(result["compiled"])
+                self.assertCountEqual(
+                    [call.args[0] for call in self.render.call_args_list],
+                    [["Два."], ["Четыре."]],
+                )
+                self.join.assert_called_once_with(
+                    paths, self.folder / "assembly.wav", gaps
+                )
+                for i in (0, 2, 4):
+                    with wave.open(str(paths[i])) as audio:
+                        self.assertEqual(audio.getnframes(), 1200)
+
+    def test_gap_then_text_edit(self):
+        self.record_chapter()
+        self.state["rows"][0]["gap"] = 317
+        current = api.dispatch("generate", api.dispatch("save", self.state))
+        self.render.assert_not_called()
+        self.assertEqual(self.join.call_args.args[2], [317, 0])
+        current["rows"][1]["text"] = "Новый текст."
+        result = api.dispatch("generate", api.dispatch("save", current))
+        self.assertTrue(result["compiled"])
+        self.render.assert_called_once()
+        self.assertEqual(self.render.call_args.args[0], ["Новый текст."])
+
+    def test_unselected_takes_with_missing_fragment(self):
+        current = api.dispatch("generate", dict(self.state, index=0, takes=2))
+        takes = current["rows"][0]["takes"]
+        self.assertEqual(len(takes), 2)
+        self.render.reset_mock()
+        current = api.dispatch("generate", current)
+        self.render.assert_called_once()
+        current = api.dispatch("generate", current)
+        self.render.assert_called_once()
+        self.join.assert_not_called()
+        self.assertFalse(current["active"])
+        self.assertEqual(current["rows"][0]["takes"], takes)
+        with chapter_pools(1):
+            selected = api.dispatch(
+                "choose-take", dict(current, index=0, take=takes[0])
+            )
+            self.assertEqual(selected["assembly"], "queued")
+        self.join.assert_called_once()
+        self.assertTrue((self.folder / "chapter.wav").exists())
 
 
 class Editor(unittest.TestCase):
@@ -156,7 +243,6 @@ class Editor(unittest.TestCase):
                 self.assertEqual(wav.getnframes(), 6002)
 
     def test_queue(self):
-        from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier, Event
 
         active = Barrier(3, timeout=5)
@@ -265,7 +351,6 @@ class Editor(unittest.TestCase):
                     thread.join(2)
 
     def test_edit_other_chapter_while_running(self):
-        from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
         started, release = Event(), Event()
@@ -284,10 +369,7 @@ class Editor(unittest.TestCase):
             patch.object(synthesis, "generate", side_effect=fake),
         ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
-            with (
-                ThreadPoolExecutor(2) as pool,
-                patch.object(runtime, "background", pool),
-            ):
+            with chapter_pools(2):
                 first = projects.open_chapter(args)
                 try:
                     pending = api.dispatch("enqueue", first)
@@ -349,7 +431,6 @@ class Editor(unittest.TestCase):
         import json
         import threading
         from websockets.sync.client import connect
-        from concurrent.futures import ThreadPoolExecutor
 
         release = threading.Event()
         with (
@@ -361,8 +442,7 @@ class Editor(unittest.TestCase):
         ):
             with (
                 ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
-                ThreadPoolExecutor(2) as pool,
-                patch.object(runtime, "background", pool),
+                chapter_pools(2),
             ):
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 host = "127.0.0.1:" + str(server.server_port)
@@ -392,7 +472,6 @@ class Editor(unittest.TestCase):
                     server.shutdown()
 
     def test_two_independent_fragments_same_chapter(self):
-        from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
         started = [Event(), Event()]
@@ -414,8 +493,7 @@ class Editor(unittest.TestCase):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             with (
                 patch.object(neural, "join", wraps=neural.join) as join,
-                ThreadPoolExecutor(2) as pool,
-                patch.object(runtime, "background", pool),
+                chapter_pools(2),
             ):
                 try:
                     first = api.dispatch(
@@ -492,7 +570,6 @@ print(json.dumps(api.dispatch('restore',state)))"""
                 switch(saved, "reset")
 
     def test_cancel_queued_and_chapter(self):
-        from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier, Event
 
         for whole in (False, True):
@@ -517,10 +594,7 @@ print(json.dumps(api.dispatch('restore',state)))"""
                 state = projects.load(folder)
                 state["rows"].append(dict(text="Третий", gap=0))
                 projects.save(folder, state)
-                with (
-                    ThreadPoolExecutor(2) as pool,
-                    patch.object(runtime, "background", pool),
-                ):
+                with chapter_pools(2):
                     active = api.dispatch("enqueue", data)
                     try:
                         barrier.wait()
@@ -543,7 +617,6 @@ print(json.dumps(api.dispatch('restore',state)))"""
                 )
 
     def test_cancel_preserves_previous_take(self):
-        from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
         started, release = Event(), Event()
@@ -566,10 +639,7 @@ print(json.dumps(api.dispatch('restore',state)))"""
             original = projects.recording(folder, 0, data["rows"][0])
             original.write_bytes(b"original")
             (folder / "chapter.wav").write_bytes(b"compiled")
-            with (
-                ThreadPoolExecutor(2) as pool,
-                patch.object(runtime, "background", pool),
-            ):
+            with chapter_pools(2):
                 active = api.dispatch("enqueue", dict(data, index=0))
                 try:
                     self.assertTrue(started.wait(2))
@@ -621,7 +691,6 @@ print(json.dumps(api.dispatch('restore',state)))"""
                 library.unpack_fb2(packed)
 
     def test_batch_selection_and_resume(self):
-        from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
         release = Event()
@@ -660,10 +729,7 @@ print(json.dumps(api.dispatch('restore',state)))"""
             api.dispatch("generate", dict(first, index=1))
             rendered.clear()
             release.clear()
-            with (
-                ThreadPoolExecutor(2) as pool,
-                patch.object(runtime, "background", pool),
-            ):
+            with chapter_pools(2):
                 try:
                     for invalid in [[], [0], [1, 4], [True]]:
                         with self.assertRaises(ValueError):
@@ -730,11 +796,6 @@ print(json.dumps(api.dispatch('restore',state)))"""
             )
 
     def test_mp3_download(self):
-        import threading
-        import subprocess
-        from http.client import HTTPConnection
-        from imageio_ffmpeg import get_ffmpeg_exe
-
         with (
             tempfile.TemporaryDirectory() as root,
             patch.object(settings, "OUT", Path(root)),
@@ -746,36 +807,57 @@ print(json.dumps(api.dispatch('restore',state)))"""
             with wave.open(str(source), "wb") as wav:
                 wav.setparams((1, 2, 24000, 0, "NONE", ""))
                 wav.writeframes(bytes(48000))
-            with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-                threading.Thread(target=server.handle_request, daemon=True).start()
-                client = HTTPConnection(*server.server_address, timeout=15)
-                try:
-                    client.request("GET", "/" + data["id"] + "/chapter.mp3?v=1")
-                    response = client.getresponse()
-                    self.assertEqual(response.status, 200)
-                    self.assertEqual(response.getheader("Content-Type"), "audio/mpeg")
-                    self.assertIn("001", response.getheader("Content-Disposition"))
-                    content = response.read()
-                finally:
-                    client.close()
-            self.assertTrue(content.startswith(b"ID3"))
-            decoded = subprocess.check_output(
-                [
-                    get_ffmpeg_exe(),
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "mp3",
-                    "-i",
-                    "pipe:0",
-                    "-f",
-                    "s16le",
-                    "pipe:1",
-                ],
-                input=content,
-            )
-            self.assertAlmostEqual(len(decoded) / 48000, 1, delta=0.06)
-            self.assertTrue(source.exists())
+            folder = source.parent
+            state = projects.load(folder)
+            for chapter, name in (
+                (1, "gl-001.mp3"),
+                (12, "gl-012.mp3"),
+                (100, "gl-100.mp3"),
+                (1000, "gl-1000.mp3"),
+            ):
+                with self.subTest(chapter=chapter):
+                    projects.save(folder, dict(state, chapter=chapter))
+                    self.check_download(source, name)
+
+    def check_download(self, source, name):
+        import threading
+        import subprocess
+        from http.client import HTTPConnection
+        from imageio_ffmpeg import get_ffmpeg_exe
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.handle_request, daemon=True).start()
+            client = HTTPConnection(*server.server_address, timeout=15)
+            try:
+                client.request("GET", "/" + source.parent.name + "/chapter.mp3?v=1")
+                response = client.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Content-Type"), "audio/mpeg")
+                self.assertEqual(
+                    response.getheader("Content-Disposition"),
+                    f"attachment; filename={name}; filename*=UTF-8''{name}",
+                )
+                content = response.read()
+            finally:
+                client.close()
+        self.assertTrue(content.startswith(b"ID3"))
+        decoded = subprocess.check_output(
+            [
+                get_ffmpeg_exe(),
+                "-loglevel",
+                "error",
+                "-f",
+                "mp3",
+                "-i",
+                "pipe:0",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ],
+            input=content,
+        )
+        self.assertAlmostEqual(len(decoded) / 48000, 1, delta=0.06)
+        self.assertTrue(source.exists())
 
     def test_book_accent_panel(self):
         with (
@@ -935,7 +1017,6 @@ print(json.dumps(api.dispatch('restore',state)))"""
                 api.dispatch("enqueue", dict(data, group=[0, 1]))
 
     def test_continuous_cancel(self):
-        from concurrent.futures import ThreadPoolExecutor
         from threading import Event
 
         start, release = Event(), Event()
@@ -952,10 +1033,7 @@ print(json.dumps(api.dispatch('restore',state)))"""
         ):
             args = dict(book="demo.fb2", voice=settings.VOICES[0], chapter=1)
             data = projects.open_chapter(args)
-            with (
-                ThreadPoolExecutor(1) as pool,
-                patch.object(runtime, "background", pool),
-            ):
+            with chapter_pools(1):
                 try:
                     pending = api.dispatch("enqueue", dict(data, group=[0, 1]))
                     self.assertTrue(start.wait(3))

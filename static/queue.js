@@ -13,7 +13,7 @@ export async function cancelJob(id, index) {
   if (
     index === undefined &&
     !confirm(
-      'Отменить озвучку главы ' +
+      (batch.assembly ? 'Отменить сборку главы ' : 'Отменить озвучку главы ') +
         batch.chapter +
         ' · ' +
         batch.book +
@@ -36,17 +36,23 @@ export async function cancelJob(id, index) {
 export const items = computed(() => {
   const result = []
   for (const [id, batch] of Object.entries(model.batches || {})) {
+    if (batch.cancelled) continue
+    if (batch.assembly) result.push({ id, batch, kind: 'assembly', job: batch.assembly })
     for (const [index, job] of Object.entries(batch.jobs)) {
-      if (job === 'running' || job === 'queued') result.push({ id, batch, index, job })
+      if (job === 'running' || job === 'queued')
+        result.push({ id, batch, kind: 'speech', index: Number(index), job })
     }
   }
-  return result.sort((a, b) => Number(b.job === 'running') - Number(a.job === 'running'))
+  return result.sort((a, b) =>
+    Number(b.kind === 'assembly') - Number(a.kind === 'assembly') ||
+    Number(b.job === 'running') - Number(a.job === 'running'),
+  )
 })
 export const summary = computed(() => {
   if (!model.batches) return model.disconnected ? 'Восстанавливаем соединение…' : 'Подключение…'
-  const running = items.value.filter((item) => item.job === 'running').length
+  const assemblies = items.value.filter((item) => item.kind === 'assembly').length
   if (items.value.length)
-    return 'Озвучивается ' + running + ' · Ожидают ' + (items.value.length - running)
+    return 'Сборок ' + assemblies + ' · Фрагментов на озвучку ' + (items.value.length - assemblies)
   if (Object.values(model.batches).some((b) => b.cancelled)) return 'Завершение отмены…'
-  return Object.keys(model.batches).length ? 'Сборка главы…' : 'Очередь пуста'
+  return Object.keys(model.batches).length ? 'Завершение обработки…' : 'Очередь пуста'
 })

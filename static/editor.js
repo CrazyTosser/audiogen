@@ -16,7 +16,7 @@ export function listen() {
   playback.listen()
 }
 export function locked(i) {
-  return ['queued', 'running'].includes(model.state.jobs?.[i])
+  return !!model.state.assembly || ['queued', 'running'].includes(model.state.jobs?.[i])
 }
 function draw(s) {
   stopListening()

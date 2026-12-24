@@ -9,7 +9,7 @@ import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
 from websockets.protocol import OPEN
 from websockets.server import ServerProtocol
@@ -175,13 +175,13 @@ class Handler(BaseHTTPRequestHandler):
                     "text/plain; charset=utf-8",
                     500,
                 )
-            name = f"{Path(state['book']).stem} - {state['chapter']:03d} - {state['voice']}.mp3"
+            name = f"gl-{state['chapter']:03d}.mp3"
             with target.open("rb") as stream:
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/mpeg")
                 self.send_header(
                     "Content-Disposition",
-                    f"attachment; filename=chapter.mp3; filename*=UTF-8''{quote(name)}",
+                    f"attachment; filename={name}; filename*=UTF-8''{name}",
                 )
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(target.stat().st_size))
