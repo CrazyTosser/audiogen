@@ -8,6 +8,9 @@ from num2words import num2words
 from pymorphy3 import MorphAnalyzer
 from razdel import sentenize
 
+from audiogen import compact, is_scene, plain
+
+FRAGMENT_LIMIT = 240
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 UNITS = dict(
     zip(
@@ -275,7 +278,7 @@ def dictionary(path):
     return data
 
 
-def split(lines, rules=None, limit=240):
+def _replace(line, rules):
     pattern = (
         re.compile(
             r"(?<!\w)(?:"
@@ -285,27 +288,72 @@ def split(lines, rules=None, limit=240):
         if rules
         else None
     )
-    for line in lines:
-        if pattern:
-            line = pattern.sub(lambda m: rules[m[0]], line)
-        current = ""
-        for sentence in sentenize(normalize(line)):
-            text = sentence.text
-            if current and len(current) + len(text) + 1 > limit:
-                yield current
-                current = ""
-            while len(text) > limit:
-                window = text[: limit + 1]
-                breaks = [
-                    m.start()
-                    for m in re.finditer(r"(?<=[,;:—])\s|\s(?=— )", window)
-                    if m.start() >= limit // 3
-                ]
-                cut = breaks[-1] if breaks else window.rfind(" ")
-                if cut < 1:
-                    raise ValueError(f"Слишком длинное слово: {text[:40]}")
-                yield text[:cut]
-                text = text[cut:].lstrip()
-            current = (current + " " + text).strip()
-        if current:
+    return pattern.sub(lambda m: rules[m[0]], line) if pattern else line
+
+
+def content(text, rules):
+    """Return None for a scene, an empty string for a blank, or the replaced text."""
+    line = _replace(plain(text), rules)
+    if is_scene(line):
+        return None
+    return line if compact(line) else ""
+
+
+def _chunks(line, limit):
+    current = ""
+    for sentence in sentenize(normalize(line)):
+        text = sentence.text
+        if current and len(current) + len(text) + 1 > limit:
             yield current
+            current = ""
+        while len(text) > limit:
+            window = text[: limit + 1]
+            breaks = [
+                m.start()
+                for m in re.finditer(r"(?<=[,;:—])\s|\s(?=— )", window)
+                if m.start() >= limit // 3
+            ]
+            cut = breaks[-1] if breaks else window.rfind(" ")
+            if cut < 1:
+                raise ValueError(f"Слишком длинное слово: {text[:40]}")
+            yield text[:cut]
+            text = text[cut:].lstrip()
+        current = (current + " " + text).strip()
+    if current:
+        yield current
+
+
+def first_content(lines, rules):
+    for line in lines:
+        block = content(line, rules)
+        if not block:
+            continue
+        # A long pattern can split into several different, silent ornaments.
+        if len(block) > FRAGMENT_LIMIT and not any(c.isalnum() for c in block):
+            if all(is_scene(chunk) for chunk in _chunks(block, FRAGMENT_LIMIT)):
+                continue
+        return block
+    return ""
+
+
+def events(line, rules, limit=FRAGMENT_LIMIT, on_title=None):
+    """Yield spoken chunks or None for a scene boundary."""
+    block = content(line, rules)
+    if block is None:
+        yield None
+    elif block:
+        for chunk in _chunks(block, limit):
+            if is_scene(chunk):
+                yield None
+            else:
+                if on_title:
+                    on_title(block)
+                    on_title = None
+                yield chunk
+
+
+def split(lines, rules=None, limit=FRAGMENT_LIMIT):
+    for line in lines:
+        for text in events(line, rules, limit):
+            if text is not None:
+                yield text

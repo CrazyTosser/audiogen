@@ -173,7 +173,21 @@ class Resume(QueueCase):
         self.assertEqual(self.restart(), 0)
         self.assertNotIn(self.folder, queue_store.folders(self.root))
 
+    def test_scene_groups_after_restart(self):
+        state = projects.load(self.folder)
+        state["rows"][0].update(scene_after=True, gap=0)
+        projects.save(self.folder, state)
+        api.dispatch("enqueue", dict(self.state, continuous=True))
+        with patch.object(projects, "normalized_rows") as prepare:
+            self.assertEqual(self.restart(), 1)
+            prepare.assert_not_called()
+        self.assertEqual(self.executor.submit.call_args.args[3], [[0], [1]])
+        self.assertEqual(projects.load(self.folder)["rows"], state["rows"])
+
     def test_group_and_assembly(self):
+        state = projects.load(self.folder)
+        state["rows"][0]["scene_after"] = True
+        projects.save(self.folder, state)
         api.dispatch("enqueue", dict(self.state, group=[0, 1]))
         wav(projects.recording(self.folder, 0, self.state["rows"][0]))
         self.assertEqual(self.restart(), 1)

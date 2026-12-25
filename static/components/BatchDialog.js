@@ -1,6 +1,6 @@
 import { model, api, task, titles, book, chapter, voice } from '../core.js'
 import { save, openChapter } from '../editor.js'
-import { nextTick, ref } from '../vue.js'
+import { computed, nextTick, ref } from '../vue.js'
 
 export default {
   name: 'BatchDialog',
@@ -12,13 +12,13 @@ export default {
         Будут использованы правки для выбранного голоса. Готовые записи и главы в очереди пропускаются.
       </p>
       <div class="line">
-        <button id="allChapters" @click="selected=titles.map((_,i)=>i+1)">Выбрать все</button>
+        <button id="allChapters" @click="selected=available">Выбрать все</button>
         <button id="noChapters" @click="selected=[]">Снять выбор</button>
-        <small id="batchCount">Выбрано {{selected.length}} из {{titles.length}}</small>
+        <small id="batchCount">Выбрано {{selected.length}} из {{available.length}}</small>
       </div>
       <div id="chapterChoices">
         <label v-for="(title,i) in titles" :key="i">
-          <input type="checkbox" v-model="selected" :value="i+1" />
+          <input type="checkbox" v-model="selected" :value="i+1" :disabled="model.disabledChapters.has(i+1)" />
           {{title}}
         </label>
       </div>
@@ -40,6 +40,8 @@ export default {
   setup(_, { emit, expose }) {
     const dialog = ref(null),
       selected = ref([])
+    const available = computed(() => titles.value.flatMap((_, i) =>
+      model.disabledChapters.has(i + 1) ? [] : [i + 1]))
     async function show() {
       selected.value = [chapter.value]
       await nextTick()
@@ -67,6 +69,7 @@ export default {
             'Добавлено глав ' + result.queued.length,
             'Уже готовы ' + result.ready.length,
             'Уже в работе ' + result.active.length,
+            'Пропущено разделителей сцен ' + result.skipped.length,
             ...failed,
           ].join(' · '),
         )
@@ -75,6 +78,6 @@ export default {
         return failed.length ? 'Не все главы добавлены. См. отчёт.' : 'Очередь обновлена'
       })
     }
-    return { dialog, selected, titles, model, submitChapters }
+    return { dialog, available, selected, titles, model, submitChapters }
   },
 }

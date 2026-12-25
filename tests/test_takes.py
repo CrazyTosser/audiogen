@@ -9,6 +9,52 @@ import numpy as np
 import neural
 from studio_app import api, projects, settings, synthesis
 from studio_app import runtime
+from tests.test_queue_resume import QueueCase
+
+
+class SceneEditing(QueueCase):
+    def setUp(self):
+        super().setUp()
+        state = projects.load(self.folder)
+        state["rows"] = [
+            dict(text="До.", gap=850),
+            dict(text="Ещё.", gap=0, scene_after=True),
+            dict(text="После.", gap=0),
+        ]
+        projects.save(self.folder, state)
+        self.state = projects.view(self.folder, state)
+
+    def test_merge_and_restore(self):
+        self.assertEqual(synthesis.take_groups(self.state, range(3)), [[0, 1], [2]])
+        current = api.dispatch("checkpoint", self.state)
+        current["rows"][0]["scene_after"] = True
+        del current["rows"][1]["scene_after"]
+        saved = api.dispatch("save", current)
+        self.assertNotIn("scene_after", saved["rows"][0])
+        self.assertTrue(saved["rows"][1]["scene_after"])
+        before = api.dispatch("save", dict(saved, merge=[0, 1]))
+        self.assertTrue(before["rows"][0]["scene_after"])
+        restored = api.dispatch("restore", before)
+        self.assertTrue(restored["rows"][1]["scene_after"])
+        across = api.dispatch("save", dict(restored, merge=[1, 2]))
+        self.assertNotIn("scene_after", across["rows"][1])
+
+    def test_switch_and_reopen(self):
+        target = dict(self.state, voice=settings.VOICES[1])
+        other = projects.open_chapter(target)
+        source = dict(sourceVoice=self.state["voice"], sourceVersion=self.state["version"])
+        kept = api.dispatch("switch", dict(other, mode="keep", **source))
+        with patch.object(api, "normalized_rows", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "В главе нет текста для озвучки"):
+                api.dispatch("switch", dict(kept, mode="reset", **source))
+        with patch.object(projects, "normalized_rows") as prepare:
+            api.dispatch("clear-audio", kept)
+            reopened = projects.open_chapter(target)
+            prepare.assert_not_called()
+        self.assertTrue(reopened["rows"][1]["scene_after"])
+        self.assertEqual(reopened["rows"][1]["gap"], 0)
+        reset = api.dispatch("switch", dict(reopened, mode="reset", **source))
+        self.assertEqual(reset["rows"], other["rows"])
 
 
 class Takes(unittest.TestCase):

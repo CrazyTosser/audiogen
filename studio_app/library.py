@@ -14,7 +14,10 @@ from . import settings
 from audiogen import chapters
 from neural import log
 from preparation import dictionary
-from prosody import fragments
+from prosody import rows as speech_rows
+
+
+SCENE_TITLE = "Разделитель сцен"
 
 
 def books():
@@ -103,7 +106,7 @@ def import_book(name, raw, emit):
     except (ParseError, LookupError) as exc:
         raise ValueError("Не удалось прочитать XML книги.") from exc
     if not sections:
-        raise ValueError("В книге нет текста.")
+        raise ValueError("В книге нет текста для озвучки")
     library = settings.ROOT / "books"
     library.mkdir(parents=True, exist_ok=True)
     name = name[:-4] + ".fb2"
@@ -137,20 +140,23 @@ def import_book(name, raw, emit):
             )
             last = time.monotonic()
 
+    titles = []
+    has_text = False
     cache.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
         for n, lines in enumerate(sections, 1):
-            rows = [
-                dict(text=t, gap=g) for t, g in fragments(lines, rules, on_line=tick)
-            ]
+            title = []
+            rows = list(speech_rows(lines, rules, on_line=tick, on_title=title.append))
+            titles.append(title[0][:70] if title else SCENE_TITLE)
+            has_text |= bool(rows)
             log.debug(
                 "normalize.done book=%s chapter=%d fragments=%d", name, n, len(rows)
             )
-            if not rows:
-                raise ValueError(f"Глава {n} не содержит текста для озвучки.")
             (Path(temp) / f"{n}.json").write_text(
                 json.dumps(rows, ensure_ascii=False), encoding="utf8"
             )
+        if not has_text:
+            raise ValueError("В книге нет текста для озвучки")
         with runtime.lock:
             check_name()
             cache.mkdir(exist_ok=True)
@@ -163,16 +169,20 @@ def import_book(name, raw, emit):
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
     log.debug("import.done book=%s chapters=%d", name, len(sections))
-    return dict(name=name, titles=[lines[0][:70] for lines in sections])
+    return dict(name=name, titles=titles)
 
 
-def normalized_rows(book, raw, rules, n):
-    cached = prepared(raw, rules) / f"{n}.json"
+def normalized_rows(book, raw, rules, n, *, cache=None, lines=None):
+    if cache is None:
+        cache = prepared(raw, rules)
+    cached = cache / f"{n}.json"
     if cached.exists():
         log.debug("normalize.cache_hit chapter=%d", n)
         return json.loads(cached.read_text(encoding="utf8"))
-    lines = next(lines for i, lines in enumerate(chapters(book), 1) if i == n)
-    log.debug("normalize.start chapter=%d blocks=%d", n, len(lines))
-    rows = [dict(text=t, gap=g) for t, g in fragments(lines, rules)]
+    if lines is None:
+        sections = chapters(io.BytesIO(raw))
+        lines = next(lines for i, lines in enumerate(sections, 1) if i == n)
+    log.debug("normalize.start book=%s chapter=%d blocks=%d", book.name, n, len(lines))
+    rows = list(speech_rows(lines, rules))
     log.debug("normalize.done chapter=%d fragments=%d", n, len(rows))
     return rows

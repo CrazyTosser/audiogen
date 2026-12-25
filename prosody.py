@@ -1,17 +1,16 @@
-from audiogen import Title
-from preparation import split
+from audiogen import Title, plain as plain
+from preparation import events
 
-DEFAULTS = dict(title=850, paragraph=450, dialogue=280, sentence=220, clause=100)
-
-
-def plain(text):
-    return text.replace("\u0301", "").replace("\u0341", "")
+DEFAULTS = dict(
+    scene=850, title=850, paragraph=450, dialogue=280, sentence=220, clause=100
+)
 
 
-def fragments(lines, rules, pauses=None, on_line=None):
+def rows(lines, rules, pauses=None, on_line=None, on_title=None):
     timings = DEFAULTS | (pauses or {})
     previous = None
-    for line in lines:
+    scene = False
+    for number, line in enumerate(lines):
         kind = (
             "title"
             if isinstance(line, Title)
@@ -19,10 +18,14 @@ def fragments(lines, rules, pauses=None, on_line=None):
             if line.startswith(("—", "–", "- "))
             else "paragraph"
         )
-        for index, text in enumerate(split([plain(line)], rules)):
+        for text in events(line, rules, on_title=on_title):
+            if text is None:
+                scene = previous is not None
+                continue
+            on_title = None
             if previous:
-                last, role = previous
-                if index:
+                last, role, block = previous
+                if block == number:
                     gap = (
                         "sentence"
                         if last.rstrip('»”")').endswith((".", "!", "?", "…"))
@@ -34,9 +37,19 @@ def fragments(lines, rules, pauses=None, on_line=None):
                     gap = "dialogue"
                 else:
                     gap = "paragraph"
-                yield last, timings[gap]
-            previous = text, kind
+                row = {"text": last, "gap": timings[gap]}
+                if scene:
+                    row["gap"] = max(row["gap"], timings["scene"])
+                    row["scene_after"] = True
+                yield row
+            previous = text, kind, number
+            scene = False
         if on_line:
             on_line()
     if previous:
-        yield previous[0], 0
+        yield {"text": previous[0], "gap": 0}
+
+
+def fragments(lines, rules, pauses=None, on_line=None):
+    for row in rows(lines, rules, pauses, on_line):
+        yield row["text"], row["gap"]

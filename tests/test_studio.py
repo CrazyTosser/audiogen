@@ -1,4 +1,5 @@
 import json
+import shutil
 import tempfile
 import unittest
 import wave
@@ -335,7 +336,7 @@ class Editor(unittest.TestCase):
             self.assertEqual(events[-1]["done"], 4)
             self.assertEqual(events[-1]["total"], 4)
             self.assertEqual(events[-1]["chapter"], 2)
-            with patch.object(library, "fragments", side_effect=AssertionError):
+            with patch.object(library, "speech_rows", side_effect=AssertionError):
                 data = projects.open_chapter(
                     dict(book="Книга.fb2", chapter=2, voice=settings.VOICES[0])
                 )
@@ -725,6 +726,7 @@ print(json.dumps(api.dispatch('restore',state)))"""
             ):
                 library.unpack_fb2(packed)
 
+    @patch.object(settings, "WINDOWS", True)
     def test_batch_selection_and_resume(self):
         from threading import Event
 
@@ -1093,3 +1095,139 @@ print(json.dumps(api.dispatch('restore',state)))"""
             stats = api.dispatch("runtime", {})["workers"]
             self.assertEqual(len(stats), 1)
             self.assertEqual((stats[0]["gpu"], stats[0]["rtf"]), (1, 2))
+
+
+class SceneBooks(unittest.TestCase):
+    raw = (
+        "<FictionBook><body><section><p>⁂</p></section>"
+        "<section><title>***</title><p>До.</p><p>* * *</p><p>После.</p></section>"
+        "<section><p>───</p></section><section><p>Конец.</p></section>"
+        "</body></FictionBook>"
+    ).encode()
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(settings, "ROOT", root))
+        self.enterContext(patch.object(settings, "OUT", root / "studio"))
+        self.enterContext(patch.object(settings, "WINDOWS", True))
+        self.args = dict(book="scenes.fb2", voice=settings.VOICES[0])
+
+    def test_only_ornaments(self):
+        raw = "<FictionBook><body><p>***</p><p>⁂</p></body></FictionBook>".encode()
+        with self.assertRaisesRegex(ValueError, "В книге нет текста для озвучки"):
+            library.import_book(self.args["book"], raw, lambda event: None)
+        self.assertNotIn(self.args["book"], library.books())
+        self.assertFalse(library.prepared(raw, {}).exists())
+
+    def test_title_after_silent_chunks(self):
+        pattern = "*" * 239 + " " + "-" * 239
+        text = "Слово " * 15
+        raw = (
+            f"<FictionBook><body><section><p>{pattern}</p></section>"
+            f"<section><p>{pattern}</p><p>{text}</p></section></body></FictionBook>"
+        ).encode()
+        imported = library.import_book(self.args["book"], raw, lambda event: None)
+        self.assertEqual(imported["titles"], ["Разделитель сцен", text[:70]])
+        self.assertEqual(
+            api.dispatch("chapters", self.args),
+            dict(titles=imported["titles"], disabled=[1]),
+        )
+
+    def test_saved_project_takes_priority(self):
+        library.import_book(self.args["book"], self.raw, lambda event: None)
+        book = library.books()[self.args["book"]]
+        voice = self.args["voice"]
+        key = projects.project_key(book, voice, 1, {}, sha256(self.raw))
+        folder = settings.OUT / key
+        folder.mkdir()
+        rows = [dict(text="***", gap=123), dict(text="Правка.", gap=0)]
+        state = dict(
+            book=book.name,
+            chapter=1,
+            voice=voice,
+            rows=rows,
+            checkpoint=rows,
+            version=3,
+        )
+        projects.save(folder, state)
+        path = projects.recording(folder, 0, rows[0])
+        wav(path)
+        wav(folder / "chapter.wav")
+        wav(folder / "take.wav")
+        path.with_suffix(".takes.json").write_text('["take.wav"]')
+        self.assertEqual(api.dispatch("chapters", self.args)["disabled"], [3])
+        other = dict(self.args, voice=settings.VOICES[1])
+        self.assertEqual(api.dispatch("chapters", other)["disabled"], [1, 3])
+        opened = api.dispatch("open", dict(self.args, chapter=1))
+        self.assertEqual(opened["rows"][0]["takes"], ["take.wav"])
+        self.assertEqual(opened["rows"][0]["audio"], path.name)
+        report = api.dispatch("enqueue-book", dict(self.args, chapters=[1, 3]))
+        self.assertEqual(report["ready"], [1])
+        self.assertEqual(report["skipped"], [3])
+        self.assertEqual(projects.load(folder), state)
+
+    def test_prepared_and_uncached(self):
+        events = []
+        imported = library.import_book(self.args["book"], self.raw, events.append)
+        self.assertEqual(events[-1]["done"], events[-1]["total"])
+        self.assertEqual(events[-1]["total"], 7)
+        titles = ["Разделитель сцен", "До.", "Разделитель сцен", "Конец."]
+        self.assertEqual(imported["titles"], titles)
+        self.assertEqual(
+            api.dispatch("chapters", self.args), dict(titles=titles, disabled=[1, 3])
+        )
+        expected = [
+            dict(text="До.", gap=850, scene_after=True),
+            dict(text="После.", gap=0),
+        ]
+        cache = library.prepared(self.raw, {})
+        for n, rows in [(1, []), (2, expected), (3, [])]:
+            self.assertEqual(
+                json.loads((cache / f"{n}.json").read_text(encoding="utf8")), rows
+            )
+        for cached in (True, False):
+            for batch in (True, False):
+                with (
+                    self.subTest(cached=cached, batch=batch),
+                    patch.object(
+                        settings, "OUT", settings.ROOT / f"out-{cached}-{batch}"
+                    ),
+                ):
+                    if cached:
+                        shutil.copytree(cache, library.prepared(self.raw, {}))
+                    with self.assertRaisesRegex(
+                        ValueError, "В главе нет текста для озвучки"
+                    ):
+                        api.dispatch("open", dict(self.args, chapter=1))
+                    self.assertFalse(list(settings.OUT.glob("*/state.json")))
+                    with (
+                        patch.object(
+                            synthesis,
+                            "render",
+                            side_effect=lambda text, path, *args: wav(path),
+                        ) as render,
+                        chapter_pools(2),
+                    ):
+                        if batch:
+                            result = api.dispatch(
+                                "enqueue-book",
+                                dict(self.args, chapters="all", continuous=True),
+                            )
+                            self.assertEqual(result["skipped"], [1, 3])
+                            self.assertEqual(result["queued"], [2, 4])
+                            self.assertFalse(result["failed"])
+                        else:
+                            current = api.dispatch("open", dict(self.args, chapter=2))
+                            api.dispatch("generate", dict(current, continuous=True))
+                    current = api.dispatch("open", dict(self.args, chapter=2))
+                    self.assertTrue(current["compiled"])
+                    folder = settings.OUT / current["id"]
+                    self.assertEqual(projects.load(folder)["rows"], expected)
+                    self.assertEqual(len(list(folder.glob("*.wav"))), 3)
+                    self.assertEqual(
+                        len(list(settings.OUT.glob("*/state.json"))), 2 if batch else 1
+                    )
+                    self.assertCountEqual(
+                        [c.args[0] for c in render.call_args_list],
+                        [["До."], ["После."]] + ([["Конец."]] if batch else []),
+                    )

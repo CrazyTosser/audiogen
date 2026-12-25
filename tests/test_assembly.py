@@ -64,6 +64,17 @@ class Assembly(QueueCase):
         self.assertFalse(result["active"])
         self.assertFalse(result["error"])
 
+    def test_manual_scene_pause(self):
+        state = projects.load(self.folder)
+        state["rows"][0]["scene_after"] = True
+        projects.save(self.folder, state)
+        self.state["rows"][0]["gap"] = 0
+        saved = api.dispatch("save", self.state)
+        self.assertTrue(saved["rows"][0]["scene_after"])
+        with patch.object(neural, "join", wraps=neural.join) as join:
+            self.retry()
+            self.assertEqual(join.call_args.args[2], [0, 0])
+
     def test_ready_chapter_bypasses_occupied_synthesis_pool(self):
         release, occupied = Event(), Event()
 

@@ -179,6 +179,7 @@ def take_groups(state, selected):
             prev = rows[group[-1]]
             if (
                 i == group[-1] + 1
+                and not prev.get("scene_after")
                 and len(group) < 4
                 and (row.get("speaker") or state["voice"])
                 == (prev.get("speaker") or state["voice"])

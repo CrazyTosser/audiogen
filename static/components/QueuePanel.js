@@ -1,4 +1,5 @@
-import { fragments, model, api, task, status, useEvent, book, chapter, voice } from '../core.js'
+import { fragments, model, api, task, status, useEvent } from '../core.js'
+import { chapterList, loadBook } from '../library.js'
 
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from '../vue.js'
 import { cancelJob, items, summary } from '../queue.js'
@@ -188,15 +189,10 @@ export default {
       model.queueOpen = false
       task(index === undefined ? 'Открытие главы…' : 'Открытие фрагмента…', async () => {
         await save()
-        const names = await api('chapters', { book: batch.book })
-        const next = await api('open', { book: batch.book, chapter: batch.chapter, voice: batch.voice })
+        const selection = await chapterList(batch.book, batch.voice, batch.chapter)
+        const message = await loadBook(selection)
         if (!model.books.includes(batch.book)) model.books.push(batch.book)
-        book.value = batch.book
-        voice.value = batch.voice
-        model.titles = names
-        chapter.value = batch.chapter
-        draw(next)
-        if (index === undefined) return
+        if (index === undefined || batch.chapter !== selection.chapter) return message
         await nextTick()
         fragments.get(index)?.card.scrollIntoView({ block: 'center' })
       })

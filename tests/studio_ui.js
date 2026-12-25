@@ -206,13 +206,14 @@ async function run() {
   check(rows().length === 2, 'Restore')
   const voice = get('voice'),
     old = voice.value
-  const shown = new Promise((resolve) => {
+  const showSwitch = () => new Promise((resolve) => {
     const observer = new MutationObserver(() => {
       observer.disconnect()
       resolve()
     })
     observer.observe(get('switchVoice'), { attributes: true, attributeFilter: ['open'] })
   })
+  const shown = showSwitch()
   voice.selectedIndex = 1
   voice.dispatchEvent(new Event('change'))
   await shown
@@ -220,16 +221,19 @@ async function run() {
   await idle()
   check(voice.value === old, 'Voice selection after cancellation')
   const transfer = new DataTransfer()
-  const xml = '<FictionBook><body><section><p>Один</p></section><section><p>Два</p></section></body></FictionBook>'
+  const xml = `<FictionBook><body>
+    <section><p>***</p></section><section><p>⁂</p><p>Два</p></section>
+    <section><p>———</p></section><section><p>Четыре</p></section>
+  </body></FictionBook>`
   transfer.items.add(new File([xml], 'browser.fb2'))
   get('file').files = transfer.files
   get('file').dispatchEvent(new Event('change'))
   await idle()
-  check(get('book').value === 'browser.fb2' && get('chapter').options.length === 2, 'Import')
-  get('chapter').selectedIndex = 1
-  get('chapter').dispatchEvent(new Event('change'))
-  await idle()
-  check(model.state.chapter === 2 && get('heading').textContent.includes('Два'), 'Chapter selection')
+  const chapters = get('chapter')
+  check(get('book').value === 'browser.fb2' && chapters.options.length === 4, 'Import')
+  check(model.state.chapter === 2 && get('heading').textContent.includes('Два'), 'First available')
+  check(chapters.options[0].disabled && chapters.options[2].disabled &&
+    chapters.options[2].textContent === '3 · Разделитель сцен', 'Disabled scene sections')
   for (const label of ['Озвучить и собрать', 'Собрать главу']) {
     check(get('build').textContent.trim() === label, label)
     get('build').click()
@@ -242,6 +246,45 @@ async function run() {
   }
   get('download').click()
   check((await fetch('/test-download')).ok, 'Downloaded gl-002.mp3')
+  get('batch').click()
+  await tick()
+  await tick()
+  get('allChapters').click()
+  await tick()
+  const choices = [...get('chapterChoices').querySelectorAll('input')]
+  check(choices.map(box => box.disabled ? '-' : box.value).join() === '-,2,-,4' &&
+    choices.filter(box => box.checked).map(box => box.value).join() === '2,4' &&
+    get('batchCount').textContent === 'Выбрано 2 из 2', 'Select all available')
+  get('wholeBook').click()
+  await idle()
+  const report = get('batchText').textContent
+  check(report.includes('Добавлено глав 1') && report.includes('Уже готовы 1') &&
+    report.includes('Пропущено разделителей сцен 2'), 'Batch report: ' + report)
+  for (let n = 0; n < 100; n++) {
+    if (!Object.keys(await (await fetch('/test-queue')).json()).length) break
+    await new Promise(resolve => setTimeout(resolve, 30))
+  }
+  chapters.value = '4'
+  chapters.dispatchEvent(new Event('change'))
+  await idle()
+  check(model.state.chapter === 4 && model.state.compiled, 'Built chapter after separator')
+  check((await fetch('/test-legacy')).ok, 'Seed saved project for second voice')
+  const switching = showSwitch()
+  voice.selectedIndex = 1
+  voice.dispatchEvent(new Event('change'))
+  await switching
+  get('switchVoice').querySelector('[value=existing]').click()
+  await idle()
+  check(!chapters.options[0].disabled, 'Saved project available for second voice')
+  chapters.value = '1'
+  chapters.dispatchEvent(new Event('change'))
+  await idle()
+  check(model.state.rows[0].text === 'Моя правка', 'Saved project opens')
+  voice.value = old
+  voice.dispatchEvent(new Event('change'))
+  await idle()
+  check(chapters.options[0].disabled && model.state.chapter === 2 &&
+    model.state.voice === old, 'Switch away from saved scene section')
   get('book').value = 'demo.fb2'
   get('book').dispatchEvent(new Event('change'))
   await idle()

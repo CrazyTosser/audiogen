@@ -288,3 +288,149 @@ class Pipeline(unittest.TestCase):
                 self.assertEqual(call.kwargs["instruct"], neural.STYLE)
                 self.assertEqual(call.kwargs["temperature"], 0.65)
                 self.assertTrue(call.kwargs["non_streaming_mode"])
+
+
+class SceneSeparators(unittest.TestCase):
+    def test_signs_and_exceptions(self):
+        from preparation import content, split
+
+        for sign in "*∗⁎＊★☆•·◆◇-–—_=─═":
+            ornament = "\t\u00a0\u202f\u200b\ufeff\u00ad".join(sign * 3)
+            self.assertEqual(list(split([ornament])), [])
+            self.assertEqual(content(sign * 2, {}), sign * 2)
+        self.assertEqual(list(split(["⁂", "⁂ ⁂", "*" * 500, "*́**"])), [])
+        for text in (
+            "…",
+            "...",
+            "—",
+            "—?!",
+            "*",
+            "**",
+            "+ + +",
+            "1",
+            "IV",
+            "А***",
+            "* Сноска",
+            "2 * 3",
+            "Глава ***",
+            "Он ушёл. * * * Она осталась.",
+            "— * —",
+        ):
+            self.assertEqual(content(text, {}), text)
+            self.assertTrue(list(split([text])), text)
+        self.assertEqual(
+            list(split(["* * *"], {"* * *": "Прошло три дня.", "три": "пять"})),
+            ["Прошло три дня."],
+        )
+
+    def test_boundaries(self):
+        from audiogen import Title
+        from prosody import fragments, rows
+
+        calls = []
+        titles = []
+        lines = ["До.", "* * *", "После."]
+        expected = [
+            {"text": "До.", "gap": 850, "scene_after": True},
+            {"text": "После.", "gap": 0},
+        ]
+        self.assertEqual(
+            list(
+                rows(lines, {}, on_line=lambda: calls.append(1), on_title=titles.append)
+            ),
+            expected,
+        )
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(titles, ["До."])
+        self.assertEqual(
+            list(rows(["⁂", "До.", Title("***"), "───", "После.", "⁂"], {})), expected
+        )
+        self.assertEqual(
+            list(fragments(["До.", "\ufeff", "После."], {})),
+            [("До.", 450), ("После.", 0)],
+        )
+        self.assertEqual(next(fragments(lines, {}, {"scene": 987}))[1], 987)
+        self.assertEqual(
+            next(fragments([Title("До."), "***", "После."], {}, {"title": 1200}))[1],
+            1200,
+        )
+        dialogue = next(rows(["— Да.", "***", "Нет."], {}, {"scene": 0}))
+        self.assertEqual(dialogue, {"text": "— Да.", "gap": 280, "scene_after": True})
+
+    def test_chunk_boundary(self):
+        from prosody import rows
+
+        long = "А" * 239
+        result = list(rows([f"{long} *** {long}"], {}))
+        self.assertEqual(
+            result,
+            [{"text": long, "gap": 850, "scene_after": True}, {"text": long, "gap": 0}],
+        )
+
+    def test_windows_and_preview(self):
+        import subprocess
+        import sys
+        import audiogen
+
+        with tempfile.TemporaryDirectory() as tmp:
+            book = Path(tmp) / "book.fb2"
+            book.write_text(
+                "<FictionBook><body><section><subtitle>⁂</subtitle></section>"
+                "<section><p>До.</p><v>*<emphasis>*</emphasis>*</v><p>После.</p>"
+                "</section></body></FictionBook>",
+                encoding="utf8",
+            )
+            with (
+                patch.object(audiogen, "render") as render,
+                patch.object(sys, "argv", ["audiogen", str(book)]),
+            ):
+                audiogen.main()
+                render.assert_called_once()
+                self.assertEqual(render.call_args.args[0], ["До.", "После."])
+                self.assertEqual(render.call_args.args[1].name, "0002.wav")
+            output = subprocess.check_output(
+                [
+                    sys.executable,
+                    "-X",
+                    "utf8",
+                    neural.__file__,
+                    "preview",
+                    str(book),
+                    "--pause-scene",
+                    "999",
+                ],
+                encoding="utf8",
+            )
+            self.assertEqual(
+                output.splitlines(), ["[2-0] До.  [999 мс]", "[2-1] После.  [0 мс]"]
+            )
+
+    def test_read_scene_numbers(self):
+        from tests.test_queue_resume import wav
+
+        def dispatch(tasks, pools, db):
+            self.assertEqual(
+                [(text, path.name) for text, path, _ in tasks],
+                [("До.", "2-0.wav"), ("После.", "2-1.wav"), ("Конец.", "4-0.wav")],
+            )
+            for _, path, _ in tasks:
+                wav(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "revision.txt").write_text("test")
+            book = root / "scenes.fb2"
+            book.write_text(
+                "<FictionBook><body><section><p>⁂</p></section>"
+                "<section><p>До.</p><p>***</p><p>После.</p></section>"
+                "<section><p>───</p></section><section><p>Конец.</p></section>"
+                "</body></FictionBook>",
+                encoding="utf8",
+            )
+            with (
+                patch.object(neural, "WEIGHTS", root),
+                patch.object(neural, "ProcessPoolExecutor"),
+                patch.object(neural, "dispatch", dispatch),
+            ):
+                neural.run(book, "Ryan", root)
+            self.assertEqual(sorted(p.name for p in root.glob("*/*.wav")), ["0002.wav", "0004.wav"])
