@@ -72,6 +72,24 @@ class Pipeline(unittest.TestCase):
                 neural.render_qwen("Утро", "Ryan", guard=True)
             self.assertEqual(model.generate_custom_voice.call_count, 3)
 
+    def test_book_rules_import_and_preview(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            db = root / "studio"
+            source = root / "book.json"
+            source.write_text('{"слово": "замена"}', encoding="utf-8-sig")
+            rules = {"слово": "замена"}
+            self.assertEqual(neural.dictionary(source, root=db, readonly=True), rules)
+            self.assertFalse(db.exists())
+            self.assertEqual(neural.dictionary(source, root=db), rules)
+            self.assertTrue(source.is_file())
+            source.write_text('{"слово": ""}', encoding="utf8")
+            with self.assertRaises(ValueError):
+                neural.dictionary(source, root=db)
+            source.unlink()
+            self.assertEqual(neural.dictionary(source, root=db, readonly=True), rules)
+            self.assertEqual(neural.dictionary(source, root=db), rules)
+
     def test_resume_and_order(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -138,7 +156,14 @@ class Pipeline(unittest.TestCase):
                     w.setparams((1, 2, 24000, 0, "NONE", ""))
                     w.writeframes(bytes(2))
                 neural.run(book, "Ryan", root)
-                neural.run(book, "Ryan", root)
+                marker = cache / "2.json"
+                self.assertFalse(marker.exists())
+                self.assertEqual(
+                    neural.store.get(marker, root=root / "studio"), [["Hello", 0]]
+                )
+                with patch.object(neural, "join") as join:
+                    neural.run(book, "Ryan", root)
+                    join.assert_not_called()
                 self.assertTrue((cache.parent / "0002.wav").exists())
 
     def test_normalize(self):

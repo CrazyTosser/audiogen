@@ -1,12 +1,18 @@
 """Durable chapter jobs. All mutations run under runtime.lock."""
 
 import time
+from hashlib import sha256
 
+from . import store
 from .projects import recording
 from .queue_store import load, save as write
 
 
 def stamp(path):
+    if path.name.endswith(".takes.json"):
+        # Publishing a new set of takes always assigns fresh random WAV names.
+        names = store.get(path)
+        return sha256("\0".join(names).encode()).hexdigest() if names else None
     try:
         info = path.stat()
         return [info.st_mtime_ns, info.st_size]
@@ -95,7 +101,9 @@ def read(folder, state):
                 if path.name != name:
                     raise ValueError("Queued fragment no longer matches chapter")
                 current = stamp(path)
-                if current is None or current == before:
+                # A legacy file stamp cannot be compared to a database manifest.
+                legacy = isinstance(before, list) and isinstance(current, str)
+                if current is None or current == before or legacy:
                     complete = False
             if not complete:
                 groups.append(group)

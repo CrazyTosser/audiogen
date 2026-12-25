@@ -1,8 +1,7 @@
-import json
 import re
 from hashlib import sha256
 
-from . import settings
+from . import settings, store
 from prosody import plain
 
 
@@ -13,12 +12,12 @@ def accent_file(book):
 
 def lexicon(book):
     path = accent_file(book)
-    if not path.exists():
+    raw = store.get(path)
+    if raw is None:
         return {
             "stress": {},
             "pronunciation": {"солнце": "со́нце"} if book is None else {},
         }
-    raw = json.loads(path.read_text(encoding="utf8"))
     # Older book dictionaries were flat word -> stressed word maps.
     return raw if "stress" in raw else {"stress": raw, "pronunciation": {}}
 
@@ -100,8 +99,4 @@ def edit_accent(state, data):
         words[key] = value
     elif not old:
         raise ValueError("Введите слово.")
-    path = accent_file(book)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(rules, ensure_ascii=False, indent=2), encoding="utf8")
-    tmp.replace(path)
+    store.put(accent_file(book), rules)

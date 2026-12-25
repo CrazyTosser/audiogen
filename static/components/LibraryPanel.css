@@ -9,6 +9,9 @@
 .library-nav label:nth-child(2) {
   flex: 2;
 }
+.library-nav .voice-field {
+  min-width: 165px;
+}
 #import {
   margin-top: 20px;
   padding: 18px;

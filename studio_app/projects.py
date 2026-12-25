@@ -1,9 +1,8 @@
-import json
 import re
 from hashlib import sha256
 
 from . import runtime
-from . import settings
+from . import settings, store
 from .lexicon import apply_accents, dictionaries
 from .library import books, normalized_rows
 from neural import log
@@ -12,13 +11,14 @@ from prosody import plain
 
 
 def load(folder):
-    return json.loads((folder / "state.json").read_text(encoding="utf8"))
+    state = store.get(folder / "state.json")
+    if state is None:
+        raise FileNotFoundError(f"Данные главы {folder.name} не найдены")
+    return state
 
 
 def save(folder, state):
-    tmp = folder / "state.tmp"
-    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf8")
-    tmp.replace(folder / "state.json")
+    store.put(folder / "state.json", state)
     log.debug("state.saved id=%s version=%s", folder.name, state["version"])
 
 
@@ -32,17 +32,21 @@ def recording(folder, i, row):
 
 
 def alternatives(path):
-    manifest = path.with_suffix(".takes.json")
-    if manifest.exists():
-        return json.loads(manifest.read_text(encoding="utf8"))
-    return []
+    return store.get(path.with_suffix(".takes.json"), [])
+
+
+def chapter_takes(folder):
+    return {
+        path.with_suffix("").with_suffix(".wav"): takes
+        for path, takes in store.documents(folder, "*.takes.json").items()
+    }
 
 
 def clear_audio(folder, slot=None, keep=None):
-    for manifest in folder.glob(
-        "*.takes.json" if slot is None else f"{slot}-*.takes.json"
+    for manifest in store.paths(
+        folder, "*.takes.json" if slot is None else f"{slot}-*.takes.json"
     ):
-        manifest.unlink()
+        store.delete(manifest)
     removed = 0
     for path in folder.glob("*.wav" if slot is None else f"{slot}-*.wav"):
         if path == keep or not re.fullmatch(
@@ -55,6 +59,7 @@ def clear_audio(folder, slot=None, keep=None):
 
 
 def view(folder, state):
+    manifests = chapter_takes(folder)
     rows = [
         dict(
             row,
@@ -64,7 +69,7 @@ def view(folder, state):
         )
         for i, row in enumerate(state["rows"])
         for path in [recording(folder, i, row)]
-        for takes in [alternatives(path)]
+        for takes in [manifests.get(path, [])]
     ]
     public = {
         k: v for k, v in state.items() if k != "checkpoint" and not k.startswith("_")
@@ -104,9 +109,8 @@ def project_key(book, voice, n, rules, digest):
     legacy = hasher.hexdigest()[:24]
     # Keep existing projects accessible only to their original book.
     folder = settings.OUT / legacy
-    if (folder / "state.json").exists() and load(folder).get(
-        "book", book.name
-    ) == book.name:
+    legacy_state = store.get(folder / "state.json")
+    if legacy_state is not None and legacy_state.get("book", book.name) == book.name:
         return legacy
     hasher.update(b"\0" + book.name.encode())
     return hasher.hexdigest()[:24]
@@ -120,13 +124,13 @@ def chapter_state(book, voice, n, rules, digest, prepare):
     with runtime.lock:
         key = project_key(book, voice, n, rules, digest)
         folder = settings.OUT / key
-        if not (folder / "state.json").exists():
+        state = store.get(folder / "state.json")
+        if state is None:
             rows = prepare()
             if not rows:
                 raise EmptyChapter("В главе нет текста для озвучки")
             folder.mkdir(parents=True, exist_ok=True)
-            save(folder, dict(rows=rows, voice=voice, version=0))
-        state = load(folder)
+            state = dict(rows=rows, voice=voice, version=0)
         if "book" not in state:
             state.update(book=book.name, chapter=n)
             save(folder, state)

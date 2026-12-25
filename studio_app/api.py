@@ -3,7 +3,7 @@ from hashlib import sha256
 
 import neural
 from . import runtime
-from . import settings
+from . import settings, store
 from .lexicon import apply_accents, edit_accent
 from .library import SCENE_TITLE, books, normalized_rows, prepared
 from .projects import (
@@ -106,7 +106,7 @@ def chapter_list(book, voice):
         if not title and voice is not None:
             with runtime.lock:
                 folder = settings.OUT / project_key(book, voice, n, rules, digest)
-                if (folder / "state.json").exists():
+                if store.exists(folder / "state.json"):
                     saved = load(folder)["rows"]
                     if saved:
                         title = saved[0]["text"]
@@ -132,7 +132,9 @@ def dispatch(action, data):
                 **runtime.metrics(),
             )
     if action == "library":
-        return dict(books=list(books()), voices=settings.VOICES)
+        return dict(
+            books=list(books()), voices=settings.VOICES, voiceLabels=settings.VOICE_LABELS
+        )
     if action == "chapters":
         return chapter_list(books()[data["book"]], data.get("voice"))
     if action == "open":

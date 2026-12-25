@@ -25,12 +25,84 @@ function idle() {
     observer.observe(document, { subtree: true, attributes: true, attributeFilter: ['aria-busy'] })
   })
 }
+function checkOptions(select, expected) {
+  const values = Array.from(select.options, o => [o.value, o.text])
+  check(JSON.stringify(values) === JSON.stringify(expected), 'Voice options: ' + JSON.stringify(values))
+}
+function choose(select, value) {
+  select.value = value
+  select.dispatchEvent(new Event('change'))
+}
+function checkWidth(select) {
+  const style = getComputedStyle(select)
+  const context = document.createElement('canvas').getContext('2d')
+  context.font = style.fontSize + ' ' + style.fontFamily
+  const width = context.measureText(select.selectedOptions[0].text).width
+  check(width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 20 <= select.clientWidth,
+    'Clipped voice label: ' + select.selectedOptions[0].text)
+}
+const showSwitch = () => new Promise((resolve) => {
+  const observer = new MutationObserver(() => {
+    observer.disconnect()
+    resolve()
+  })
+  observer.observe(get('switchVoice'), { attributes: true, attributeFilter: ['open'] })
+})
+async function qwenVoices(model) {
+  const { save } = await import('/static/editor.js')
+  const labels = ['Ryan (М)', 'Vivian (Ж)', 'Aiden (М)', 'Serena (Ж)', 'Uncle_Fu (М)',
+    'Dylan (М)', 'Eric (М)', 'Ono_Anna (Ж)', 'Sohee (Ж)']
+  const options = labels.map(label => [label.split(' ')[0], label])
+  const chapter = get('voice')
+  const speaker = i => document.querySelectorAll('.speaker')[i]
+  checkOptions(chapter, options)
+  async function switchTo(name) {
+    const shown = showSwitch()
+    choose(chapter, name)
+    await shown
+    get('switchVoice').querySelector('[value=existing]').click()
+    await idle()
+    check(chapter.value === name, 'Chapter voice ' + name)
+  }
+  if (!sessionStorage.voiceSaved) {
+    check(chapter.value === 'Ryan', 'Default chapter voice')
+    checkOptions(speaker(1), [['', 'Как в главе · Ryan (М)'], ...options.slice(1)])
+    choose(speaker(1), 'Ono_Anna')
+    await save()
+    await switchTo('Ono_Anna')
+    check(JSON.parse(localStorage['audiogen.selection'])[2] === 'Ono_Anna', 'Stored voice ID')
+    sessionStorage.voiceSaved = 'yes'
+    location.reload()
+    return
+  }
+  check(chapter.value === 'Ono_Anna', 'Restored chapter voice')
+  checkWidth(chapter)
+  checkWidth(speaker(0))
+  checkOptions(speaker(1), [['', 'Как в главе · Ono_Anna (Ж)'], ...options])
+  check(speaker(1).value === 'Ono_Anna', 'Explicit chapter voice')
+  await switchTo('Uncle_Fu')
+  check(speaker(0).selectedOptions[0].text === 'Как в главе · Uncle_Fu (М)', 'Inherited Uncle_Fu label')
+  checkWidth(chapter)
+  checkWidth(speaker(0))
+  await switchTo('Ryan')
+  check(model.state.rows[0].text === 'Моя правка', 'Existing project')
+  check(speaker(0).value === '' && speaker(1).value === 'Ono_Anna', 'Saved fragment voices')
+  check(speaker(1).selectedOptions[0].text === 'Ono_Anna (Ж)', 'Selected fragment label')
+  choose(speaker(1), '')
+  await save()
+  await Vue.nextTick()
+  check(!model.state.rows[1].speaker && speaker(1).value === '', 'Reset fragment voice')
+  finish('Studio UI passed')
+}
 async function run() {
   await idle()
   const { model } = await import('/static/core.js')
   const tick = Vue.nextTick
   const rows = () => document.querySelectorAll('article')
   check(rows().length === 2, 'Demo chapter')
+  if (model.voices.includes('Ryan')) return qwenVoices(model)
+  checkOptions(get('voice'), [['Irina', 'Irina (Ж)'], ['Pavel', 'Pavel (М)']])
+  checkOptions(document.querySelector('.speaker'), [['', 'Как в главе · Irina (Ж)'], ['Pavel', 'Pavel (М)']])
   const previousVoice = model.voice
   model.voice = 'Ryan'
   await tick()
@@ -206,13 +278,6 @@ async function run() {
   check(rows().length === 2, 'Restore')
   const voice = get('voice'),
     old = voice.value
-  const showSwitch = () => new Promise((resolve) => {
-    const observer = new MutationObserver(() => {
-      observer.disconnect()
-      resolve()
-    })
-    observer.observe(get('switchVoice'), { attributes: true, attributeFilter: ['open'] })
-  })
   const shown = showSwitch()
   voice.selectedIndex = 1
   voice.dispatchEvent(new Event('change'))

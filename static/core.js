@@ -24,6 +24,7 @@ export const model = reactive({
   selection: null,
   drafts: [],
   voices: [],
+  voiceLabels: {},
   heading: '',
   message: '',
   error: false,
@@ -35,6 +36,9 @@ export const model = reactive({
 })
 export const { book, chapter, voice, state } = toRefs(model)
 export const titles = computed(() => model.titles.map((title, i) => i + 1 + ' · ' + title))
+export function voiceLabel(name) {
+  return model.voiceLabels[name] ?? name
+}
 export function autoAccent(input) {
   const converted = input.value.replace(/([аеёиоуыэюя])"/gi, '$1\u0301')
   if (converted !== input.value) {

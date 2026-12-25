@@ -1,4 +1,4 @@
-import { fragments, autoAccent, model, state, status } from '../core.js'
+import { fragments, autoAccent, model, state, status, voiceLabel } from '../core.js'
 import { chooseTake, stopListening, listenContext, locked, generate } from '../editor.js'
 import { comparisonInputs, comparison, compareTakes, closeComparison } from '../comparison.js'
 import { pauseOtherPlayers } from '../playback.js'
@@ -91,10 +91,10 @@ export default {
         <label>
           Голос фрагмента
           <select class="speaker" v-model="row.speaker" :disabled="locked(i)" @change="edit(row)">
-            <option value="">Как в главе · {{state.voice}}</option>
+            <option value="">Как в главе · {{voiceLabel(state.voice)}}</option>
             <template v-for="name in model.voices" :key="name">
               <option v-if="name!==state.voice || name===state.rows[i].speaker" :value="name">
-                {{name}}
+                {{voiceLabel(name)}}
               </option>
             </template>
           </select>
@@ -171,7 +171,7 @@ export default {
     })
     const inputs = computed(() => comparisonInputs(model.state, model.drafts, props.i))
     return {
-      inputs, compareTakes, closeComparison,
+      voiceLabel, inputs, compareTakes, closeComparison,
       result: computed(() => comparison.value?.index === props.i ? comparison.value : null),
       blocked: computed(() => {
         if (model.state.active || model.batches?.[model.state.id] || model.clearing)
@@ -189,6 +189,7 @@ export default {
       state,
       stopping: computed(() => model.batches?.[model.state.id]?.cancelled),
       edit,
+      stopListening,
       accent,
       locked,
       hasAudio,
