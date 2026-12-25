@@ -1,7 +1,7 @@
 import { model, api, task, titles, book, chapter, voice } from '../core.js'
 import { draw, save, openChapter } from '../editor.js'
 import { nextTick, ref, reactive } from '../vue.js'
-import { loadBook } from '../library.js'
+import { chapterList, loadBook } from '../library.js'
 import BatchDialog from './BatchDialog.js'
 import VoiceDialog from './VoiceDialog.js'
 
@@ -18,7 +18,7 @@ export default {
       <label>
         Глава
         <select id="chapter" v-model="model.chapter" @change="navigate('chapter')">
-          <option v-for="(name,i) in titles" :key="i+1" :value="i+1">{{name}}</option>
+          <option v-for="(name,i) in titles" :key="i+1" :value="i+1" :disabled="model.disabledChapters.has(i+1)">{{name}}</option>
         </select>
       </label>
       <label>
@@ -120,30 +120,26 @@ export default {
             }
           }
           if (!result) throw Error('Обработка прервана. Проверьте список книг.')
-          const next = await api('open', { book: result.name, chapter: 1, voice: voice.value })
           model.books.push(result.name)
-          book.value = result.name
-          model.titles = result.titles
-          chapter.value = 1
-          draw(next)
+          return await loadBook(await chapterList(result.name, voice.value))
         } finally {
           upload.phase = ''
         }
       })
     }
     function navigate(field) {
-      const oldTitles = model.titles
       const oldBook = model.state?.book,
         oldChapter = model.state?.chapter || 1
 
       task('Подготовка главы…', async () => {
         try {
           await save()
-          if (field === 'book') await loadBook()
-          await openChapter()
+          const message = field === 'book'
+            ? await loadBook(await chapterList(book.value, voice.value))
+            : await openChapter()
           scrollTo(0, 0)
+          return message
         } catch (error) {
-          model.titles = oldTitles
           book.value = oldBook
           chapter.value = oldChapter
           throw error
@@ -151,13 +147,15 @@ export default {
       })
     }
     function changeVoice(next) {
-      if (!model.state) {
-        voice.value = next
-        return
-      }
+      if (!book.value) return
       task('Смена голоса…', async () => {
         await nextTick()
-        voice.value = model.state.voice
+        if (model.state) voice.value = model.state.voice
+        const selection = await chapterList(book.value, next, chapter.value)
+        if (!model.state || selection.chapter !== chapter.value) {
+          await save()
+          return loadBook(selection)
+        }
         const target = await api('open', { book: book.value, chapter: +chapter.value, voice: next })
         const mode = await switcher.value.choose(next, target)
         if (!['keep', 'reset', 'existing'].includes(mode)) return 'Смена голоса отменена'
@@ -172,7 +170,7 @@ export default {
                 sourceVersion: model.state.version,
                 mode,
               })
-        voice.value = next
+        Object.assign(model, selection)
         draw(result)
         return 'Выбран голос ' + next
       })

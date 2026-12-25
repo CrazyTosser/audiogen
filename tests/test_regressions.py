@@ -38,6 +38,7 @@ class Regression(unittest.TestCase):
             lambda: [dict(text=t, gap=0) for t in ("замок", "дом", "сад")],
         )
 
+    @patch.object(settings, "WINDOWS", True)
     def test_other_tab_refreshes_cached_audio(self):
         def generate(folder, voice, i, row):
             write_wav(projects.recording(folder, i, row))

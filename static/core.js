@@ -31,6 +31,7 @@ export const model = reactive({
   disconnected: false,
   queueOpen: false,
   titles: [],
+  disabledChapters: new Set(),
 })
 export const { book, chapter, voice, state } = toRefs(model)
 export const titles = computed(() => model.titles.map((title, i) => i + 1 + ' · ' + title))

@@ -3,12 +3,31 @@ from pathlib import Path
 import subprocess
 import tempfile
 import textwrap
+import unicodedata
 import wave
 import xml.etree.ElementTree as ET
 
 
 class Title(str):
     pass
+
+
+def plain(text):
+    return text.replace("\u0301", "").replace("\u0341", "")
+
+
+def compact(text):
+    normalized = unicodedata.normalize("NFC", text)
+    return "".join(
+        c for c in normalized if not c.isspace() and c not in "\u00ad\u200b\ufeff"
+    )
+
+
+def is_scene(text):
+    signs = compact(text)
+    if not signs or signs.count(signs[0]) != len(signs):
+        return False
+    return signs[0] == "⁂" or (len(signs) >= 3 and signs[0] in "*∗⁎＊★☆•·◆◇-–—_=─═")
 
 
 def chapters(book):
@@ -91,8 +110,11 @@ def main():
         if not name:
             return
         args.book = Path(name)
-    parts = list(chapters(args.book))
-    if not parts:
+    parts = [
+        [line for line in lines if compact(plain(line)) and not is_scene(plain(line))]
+        for lines in chapters(args.book)
+    ]
+    if not any(parts):
         parser.error("В книге нет текста")
     base = args.book.with_name(f"{args.book.stem}_{args.voice}")
     dest = base
@@ -103,6 +125,8 @@ def main():
     dest.mkdir()
     print(dest.resolve())
     for i, lines in enumerate(parts, 1):
+        if not lines:
+            continue
         print(f"{i}/{len(parts)} {lines[0][:60]}", flush=True)
         render(lines, dest / f"{i:04}.wav", args.voice, args.rate)
 

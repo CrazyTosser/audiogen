@@ -1,13 +1,13 @@
 import io
-import json
 from hashlib import sha256
 
 import neural
 from . import runtime
 from . import settings
 from .lexicon import apply_accents, edit_accent
-from .library import books, normalized_rows, prepared
+from .library import SCENE_TITLE, books, normalized_rows, prepared
 from .projects import (
+    EmptyChapter,
     alternatives,
     chapter_state,
     clear_audio,
@@ -22,8 +22,8 @@ from .queue_manager import cancel, process_chapter, queue_assembly, queue_fragme
 from .runtime import notify_queue
 from audiogen import chapters
 from neural import log
-from preparation import dictionary
-from prosody import fragments, plain
+from preparation import dictionary, first_content
+from prosody import plain
 
 
 def options(data):
@@ -53,17 +53,14 @@ def enqueue_book(data):
     digest = sha256(raw)
     rules = dictionary(book.with_suffix(".json"))
     cache = prepared(raw, rules)
-    result = dict(queued=[], ready=[], active=[], failed={})
+    result = dict(queued=[], ready=[], active=[], skipped=[], failed={})
     for n in sorted(set(chosen)):
         try:
 
             def prepare():
-                cached = cache / f"{n}.json"
-                if cached.exists():
-                    return json.loads(cached.read_text(encoding="utf8"))
-                return [
-                    dict(text=t, gap=g) for t, g in fragments(sections[n - 1], rules)
-                ]
+                return normalized_rows(
+                    book, raw, rules, n, cache=cache, lines=sections[n - 1]
+                )
 
             with runtime.lock:
                 current = chapter_state(book, voice, n, rules, digest, prepare)
@@ -82,6 +79,8 @@ def enqueue_book(data):
                         ),
                     )
                     result["queued"].append(n)
+        except EmptyChapter:
+            result["skipped"].append(n)
         except Exception as exc:
             log.exception("batch.failed book=%s chapter=%d", book.name, n)
             result["failed"][n] = str(exc) or type(exc).__name__
@@ -92,6 +91,29 @@ def enqueue_book(data):
         {k: len(v) for k, v in result.items()},
     )
     return result
+
+
+def chapter_list(book, voice):
+    if voice is not None and voice not in settings.VOICES:
+        raise ValueError("Неизвестный голос.")
+    raw = book.read_bytes()
+    digest = sha256(raw)
+    rules = dictionary(book.with_suffix(".json"))
+    titles = []
+    disabled = []
+    for n, lines in enumerate(chapters(io.BytesIO(raw)), 1):
+        title = first_content(lines, rules)
+        if not title and voice is not None:
+            with runtime.lock:
+                folder = settings.OUT / project_key(book, voice, n, rules, digest)
+                if (folder / "state.json").exists():
+                    saved = load(folder)["rows"]
+                    if saved:
+                        title = saved[0]["text"]
+            if not title:
+                disabled.append(n)
+        titles.append(title[:70] or SCENE_TITLE)
+    return titles if voice is None else dict(titles=titles, disabled=disabled)
 
 
 def dispatch(action, data):
@@ -112,7 +134,7 @@ def dispatch(action, data):
     if action == "library":
         return dict(books=list(books()), voices=settings.VOICES)
     if action == "chapters":
-        return [lines[0][:70] for lines in chapters(books()[data["book"]])]
+        return chapter_list(books()[data["book"]], data.get("voice"))
     if action == "open":
         return open_chapter(data)
     key = data["id"]
@@ -189,6 +211,8 @@ def dispatch(action, data):
                         replacement = source["rows"]
                     elif data["mode"] == "reset":
                         replacement = normalized_rows(book, raw, rules, n)
+                        if not replacement:
+                            raise ValueError("В главе нет текста для озвучки")
                     else:
                         raise ValueError("Неизвестный режим смены голоса.")
                 if replacement != rows:
@@ -308,6 +332,9 @@ def dispatch(action, data):
                 )
                 for i, r in enumerate(new)
             ]
+            for original, row in zip(rows, updated):
+                if original.get("scene_after"):
+                    row["scene_after"] = True
             if occupied and (
                 "merge" in data
                 or len(occupied) == len(rows)
@@ -342,8 +369,8 @@ def dispatch(action, data):
                     )
                 updated[start : end + 1] = [
                     dict(
+                        updated[end],
                         text=merged,
-                        gap=updated[end]["gap"],
                         slot=updated[start]["slot"],
                         speaker=updated[start]["speaker"],
                     )

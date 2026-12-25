@@ -112,6 +112,10 @@ def project_key(book, voice, n, rules, digest):
     return hasher.hexdigest()[:24]
 
 
+class EmptyChapter(ValueError):
+    pass
+
+
 def chapter_state(book, voice, n, rules, digest, prepare):
     with runtime.lock:
         key = project_key(book, voice, n, rules, digest)
@@ -119,7 +123,7 @@ def chapter_state(book, voice, n, rules, digest, prepare):
         if not (folder / "state.json").exists():
             rows = prepare()
             if not rows:
-                raise ValueError("Пустая глава")
+                raise EmptyChapter("В главе нет текста для озвучки")
             folder.mkdir(parents=True, exist_ok=True)
             save(folder, dict(rows=rows, voice=voice, version=0))
         state = load(folder)

@@ -8,11 +8,12 @@ import threading
 import time
 import unittest
 import wave
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import unquote
 
-from studio_app import runtime, server, settings, synthesis
+from studio_app import projects, runtime, server, settings, synthesis
 
 
 @unittest.skipUnless(
@@ -22,7 +23,7 @@ class StudioUI(unittest.TestCase):
     def test_components(self):
         for width in (1280, 800):
             with self.subTest(width=width):
-                self.run_studio(width, "studio_ui.js", expected_renders=1)
+                self.run_studio(width, "studio_ui.js", expected_renders=2)
 
     def test_intonation(self):
         self.run_studio(1280, "intonation_ui.js", expected_renders=0)
@@ -41,6 +42,22 @@ class StudioUI(unittest.TestCase):
                 if self.path.startswith("/test-done?"):
                     results.append(unquote(self.path.partition("?")[2]))
                     finished.set()
+                elif self.path == "/test-legacy":
+                    book = root / "books" / "browser.fb2"
+                    voice = settings.VOICES[1]
+                    key = projects.project_key(book, voice, 1, {}, sha256(book.read_bytes()))
+                    folder = settings.OUT / key
+                    folder.mkdir()
+                    projects.save(
+                        folder,
+                        dict(
+                            book=book.name,
+                            voice=voice,
+                            version=1,
+                            chapter=1,
+                            rows=[dict(text="Моя правка", gap=0)],
+                        ),
+                    )
                 elif self.path == "/test-queue":
                     return self.send(
                         json.dumps(runtime.snapshot()).encode(), "application/json"

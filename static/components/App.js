@@ -1,7 +1,7 @@
 import { onMounted, ref } from '../vue.js'
-import { model, api, task, book, chapter, voice, useEvent } from '../core.js'
-import { draw, save, openChapter } from '../editor.js'
-import { loadBook } from '../library.js'
+import { model, api, task, book, voice, useEvent } from '../core.js'
+import { draw, save } from '../editor.js'
+import { chapterList, loadBook } from '../library.js'
 import ChapterEditor from './ChapterEditor.js'
 import EditorControls from './EditorControls.js'
 import LibraryPanel from './LibraryPanel.js'
@@ -49,9 +49,6 @@ function start() {
       voice.value = last[2]
     }
     if (!book.value) return 'Добавьте книгу FB2 или ZIP'
-    await loadBook()
-    if (resume && Number(last[1]) >= 1 && Number(last[1]) <= model.titles.length)
-      chapter.value = Number(last[1])
-    await openChapter()
+    return loadBook(await chapterList(book.value, voice.value, resume ? Number(last[1]) : null))
   })
 }
