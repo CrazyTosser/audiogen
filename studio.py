@@ -1,11 +1,12 @@
 """Start the local audiobook studio."""
 
 from studio_app.server import Handler, StudioServer
-from studio_app.settings import WINDOWS
+from studio_app.settings import WINDOWS, load_voices
 from studio_app.queue_manager import restore_queue
 
 
 def main():
+    load_voices()
     host = "127.0.0.1" if WINDOWS else "0.0.0.0"
     with StudioServer((host, 8765), Handler) as server:
         restore_queue()

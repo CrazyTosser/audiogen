@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import neural
 from . import runtime, settings, journal, queue_store
-from .projects import alternatives, load, recording
+from .projects import chapter_takes, load, recording
 from .runtime import notify_queue
 from .synthesis import live, run_take, static_groups, take_groups, work_units
 from neural import log
@@ -42,11 +42,12 @@ def queue_fragments(
     rows = state["rows"]
     paths = [recording(folder, i, row) for i, row in enumerate(rows)]
     if restored is None:
+        manifests = chapter_takes(folder) if index is None and not group else {}
         selected = group or [
             i
             for i, path in enumerate(paths)
             if i == index
-            or (index is None and not path.exists() and not alternatives(path))
+            or (index is None and not path.exists() and not manifests.get(path))
         ]
         if not selected:
             return []

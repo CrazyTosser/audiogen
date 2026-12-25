@@ -25,10 +25,22 @@ class StudioUI(unittest.TestCase):
             with self.subTest(width=width):
                 self.run_studio(width, "studio_ui.js", expected_renders=2)
 
+    def test_qwen_voices(self):
+        for width in (1280, 800):
+            with self.subTest(width=width):
+                self.run_studio(width, "studio_ui.js", expected_renders=0, windows=False)
+
     def test_intonation(self):
         self.run_studio(1280, "intonation_ui.js", expected_renders=0)
 
-    def run_studio(self, width, script, expected_renders):
+    def run_studio(self, width, script, expected_renders, windows=True):
+        names = ["Irina", "Pavel"] if windows else [
+            "Ryan", "Vivian", "Aiden", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ono_Anna", "Sohee"
+        ]
+        labels = {
+            name: f"{name} ({mark})"
+            for name, mark in zip(names, "ЖМ" if windows else "МЖМЖМММЖЖ", strict=True)
+        }
         finished = threading.Event()
         results = []
 
@@ -115,11 +127,25 @@ class StudioUI(unittest.TestCase):
             with (
                 patch.object(settings, "ROOT", root),
                 patch.object(settings, "OUT", root / "out"),
-                patch.object(settings, "WINDOWS", True),
+                patch.object(settings, "WINDOWS", windows),
+                patch.object(settings, "VOICES", names),
+                patch.object(settings, "VOICE_LABELS", labels),
                 patch.object(synthesis, "render", side_effect=render) as speech,
                 patch.dict(server.ASSETS, {"/": (page, "text/html")}),
                 server.StudioServer(("127.0.0.1", 0), BrowserHandler) as http,
             ):
+                if not windows:
+                    for name in ("Ryan", "Ono_Anna"):
+                        chapter = projects.open_chapter(
+                            dict(book="demo.fb2", voice=name, chapter=1)
+                        )
+                        folder = settings.OUT / chapter["id"]
+                        state = projects.load(folder)
+                        if name == "Ono_Anna":
+                            state["rows"][1]["speaker"] = name
+                        else:
+                            state["rows"][0]["text"] = "Моя правка"
+                        projects.save(folder, state)
                 thread = threading.Thread(target=http.serve_forever, daemon=True)
                 thread.start()
                 try:

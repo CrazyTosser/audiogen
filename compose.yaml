@@ -17,17 +17,19 @@ services:
     profiles: [tools]
     image: audiogen:qwen
     network_mode: none
-    environment: {HF_HUB_OFFLINE: "1"}
+    environment: {HF_HUB_OFFLINE: "1", DATA_DIR: "/"}
     entrypoint: ["python", "-u", "neural.py", "preview"]
     volumes:
       - "${AUDIOGEN_MODELS_DIR:-./models}:/models:ro"
       - ./books:/books:ro
       - ./demo.fb2:/demo.fb2:ro
+      - ./output:/output:ro
   reader:
     image: audiogen:qwen
     build: .
     network_mode: none
     environment:
+      DATA_DIR: "/"
       HF_HUB_OFFLINE: "1"
       OMP_NUM_THREADS: "2"
       AUDIOGEN_ATTN: ${AUDIOGEN_ATTN:-sdpa}

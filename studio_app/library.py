@@ -1,5 +1,4 @@
 import io
-import json
 import re
 import tempfile
 import time
@@ -10,7 +9,7 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
 from . import runtime
-from . import settings
+from . import settings, store
 from audiogen import chapters
 from neural import log
 from preparation import dictionary
@@ -142,32 +141,27 @@ def import_book(name, raw, emit):
 
     titles = []
     has_text = False
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
-        for n, lines in enumerate(sections, 1):
-            title = []
-            rows = list(speech_rows(lines, rules, on_line=tick, on_title=title.append))
-            titles.append(title[0][:70] if title else SCENE_TITLE)
-            has_text |= bool(rows)
-            log.debug(
-                "normalize.done book=%s chapter=%d fragments=%d", name, n, len(rows)
-            )
-            (Path(temp) / f"{n}.json").write_text(
-                json.dumps(rows, ensure_ascii=False), encoding="utf8"
-            )
-        if not has_text:
-            raise ValueError("В книге нет текста для озвучки")
-        with runtime.lock:
-            check_name()
-            cache.mkdir(exist_ok=True)
-            for part in Path(temp).iterdir():
-                part.replace(cache / part.name)
-            with tempfile.NamedTemporaryFile(dir=library, delete=False) as tmp:
-                tmp.write(raw)
-            try:
-                Path(tmp.name).replace(target)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
+    entries = {}
+    for n, lines in enumerate(sections, 1):
+        title = []
+        rows = list(speech_rows(lines, rules, on_line=tick, on_title=title.append))
+        titles.append(title[0][:70] if title else SCENE_TITLE)
+        has_text |= bool(rows)
+        log.debug(
+            "normalize.done book=%s chapter=%d fragments=%d", name, n, len(rows)
+        )
+        entries[cache / f"{n}.json"] = rows
+    if not has_text:
+        raise ValueError("В книге нет текста для озвучки")
+    with runtime.lock:
+        check_name()
+        store.put_many(entries)
+        with tempfile.NamedTemporaryFile(dir=library, delete=False) as tmp:
+            tmp.write(raw)
+        try:
+            Path(tmp.name).replace(target)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
     log.debug("import.done book=%s chapters=%d", name, len(sections))
     return dict(name=name, titles=titles)
 
@@ -176,9 +170,10 @@ def normalized_rows(book, raw, rules, n, *, cache=None, lines=None):
     if cache is None:
         cache = prepared(raw, rules)
     cached = cache / f"{n}.json"
-    if cached.exists():
+    rows = store.get(cached)
+    if rows is not None:
         log.debug("normalize.cache_hit chapter=%d", n)
-        return json.loads(cached.read_text(encoding="utf8"))
+        return rows
     if lines is None:
         sections = chapters(io.BytesIO(raw))
         lines = next(lines for i, lines in enumerate(sections, 1) if i == n)

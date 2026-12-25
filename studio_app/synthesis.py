@@ -1,5 +1,4 @@
 import shutil
-import json
 import secrets
 import tempfile
 import time
@@ -7,8 +6,8 @@ from pathlib import Path
 
 import neural
 from . import runtime, journal
-from . import settings
-from .projects import clear_audio, recording
+from . import settings, store
+from .projects import alternatives, clear_audio, recording
 from .runtime import notify_queue
 from audiogen import render
 from neural import log
@@ -108,13 +107,11 @@ def generate(folder, voice, i, row):
                     slot = row.get("slot", i)
                     names = [f"{slot}-{secrets.token_hex(10)}.wav" for _ in staged]
                     manifest = path.with_suffix(".takes.json")
-                    old = json.loads(manifest.read_text()) if manifest.exists() else []
+                    old = alternatives(path)
                     for src, name in zip(staged, names):
                         src.replace(folder / name)
-                    draft = Path(tmp) / "manifest"
                     info = {} if settings.WINDOWS else dict(zip(names, plan))
-                    draft.write_text(json.dumps(info or names))
-                    draft.replace(manifest)
+                    store.put(manifest, info or names)
                     for name in old:
                         (folder / name).unlink(missing_ok=True)
                     runtime.completed(key, i, [folder / name for name in names])

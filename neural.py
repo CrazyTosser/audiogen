@@ -13,7 +13,7 @@ from collections import deque
 import sqlite3
 from preparation import dictionary
 from prosody import DEFAULTS, fragments, plain
-import json
+from studio_app import store
 import wave
 
 from audiogen import chapters
@@ -455,7 +455,8 @@ def dispatch(tasks, pools, db):
 
 
 def run(book, speaker, output, pauses=None):
-    rules = dictionary(book.with_suffix(".json"))
+    root = output / "studio"
+    rules = dictionary(book.with_suffix(".json"), root=root)
     revision = (WEIGHTS / "revision.txt").read_text().strip()
     version = b"".join(
         Path(__file__).with_name(f).read_bytes()
@@ -481,12 +482,8 @@ def run(book, speaker, output, pauses=None):
             continue
         has_text = True
         marker = cache / f"{n}.json"
-        manifest = json.dumps(items, ensure_ascii=False)
-        if (
-            target.exists()
-            and marker.exists()
-            and marker.read_text(encoding="utf8") == manifest
-        ):
+        manifest = [list(item) for item in items]
+        if target.exists() and store.get(marker, root=root) == manifest:
             continue
         parts = []
         plan[target] = (parts, [gap for _, gap in items], marker, manifest)
@@ -521,9 +518,9 @@ def run(book, speaker, output, pauses=None):
         ]
         dispatch(tasks, pools, db)
     for target, (parts, gaps, marker, manifest) in plan.items():
-        marker.unlink(missing_ok=True)
+        store.delete(marker, root=root)
         join(parts, target, gaps)
-        marker.write_text(manifest, encoding="utf8")
+        store.put(marker, manifest, root=root)
 
 
 def continuous_text(texts):
@@ -598,16 +595,20 @@ def split_take(source, texts, destinations):
             out.writeframes(raw[a * step * 2 : b * step * 2])
 
 
-if __name__ == "__main__":
+def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["download", "check", "read", "preview"])
     parser.add_argument("book", nargs="?", type=Path, default=Path("/demo.fb2"))
-    parser.add_argument(
-        "--speaker", choices=["Ryan", "Vivian", "Aiden", "Serena"], default="Ryan"
-    )
+    voices = list(store.catalog("qwen", readonly=True))
+    parser.add_argument("--speaker", choices=voices, default=voices[0])
     parser.add_argument("--no-stress", action="store_true", help=argparse.SUPPRESS)
     for kind, ms in DEFAULTS.items():
         parser.add_argument("--pause-" + kind, type=int, default=ms, metavar="MS")
+    return parser
+
+
+if __name__ == "__main__":
+    parser = build_parser()
     args = parser.parse_args()
     pauses = {k: getattr(args, "pause_" + k) for k in DEFAULTS}
     if not all(0 <= ms <= 10000 for ms in pauses.values()):
@@ -621,7 +622,7 @@ if __name__ == "__main__":
         snapshot_download(MODEL, revision=revision, local_dir=WEIGHTS)
         marker.write_text(revision)
     elif args.action == "preview":
-        rules = dictionary(args.book.with_suffix(".json"))
+        rules = dictionary(args.book.with_suffix(".json"), readonly=True)
         for n, lines in enumerate(chapters(args.book), 1):
             for j, (text, ms) in enumerate(fragments(lines, rules, pauses)):
                 print(f"[{n}-{j}] {text}  [{ms} мс]")

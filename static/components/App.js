@@ -37,6 +37,7 @@ function start() {
     const lib = await api('library')
     model.books = lib.books
     model.voices = lib.voices
+    model.voiceLabels = lib.voiceLabels ?? {}
     book.value = lib.books[0] || ''
     voice.value = lib.voices[0]
     let last

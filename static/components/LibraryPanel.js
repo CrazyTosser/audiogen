@@ -1,4 +1,4 @@
-import { model, api, task, titles, book, chapter, voice } from '../core.js'
+import { model, voiceLabel, api, task, titles, book, chapter, voice } from '../core.js'
 import { draw, save, openChapter } from '../editor.js'
 import { nextTick, ref, reactive } from '../vue.js'
 import { chapterList, loadBook } from '../library.js'
@@ -21,10 +21,10 @@ export default {
           <option v-for="(name,i) in titles" :key="i+1" :value="i+1" :disabled="model.disabledChapters.has(i+1)">{{name}}</option>
         </select>
       </label>
-      <label>
+      <label class="voice-field">
         Голос
         <select id="voice" v-model="model.voice" @change="changeVoice($event.target.value)">
-          <option v-for="(name,i) in model.voices" :key="name" :value="name">{{name}}</option>
+          <option v-for="name in model.voices" :key="name" :value="name">{{voiceLabel(name)}}</option>
         </select>
       </label>
       <button id="batch" @click="batch.show()" :disabled="!model.state">Озвучить главы…</button>
@@ -175,6 +175,6 @@ export default {
         return 'Выбран голос ' + next
       })
     }
-    return { model, titles, batch, switcher, picker, report, upload, importFile, navigate, changeVoice }
+    return { model, voiceLabel, titles, batch, switcher, picker, report, upload, importFile, navigate, changeVoice }
   },
 }

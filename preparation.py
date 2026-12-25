@@ -3,12 +3,15 @@ import re
 import unicodedata
 from datetime import date
 from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
 
 from num2words import num2words
 from pymorphy3 import MorphAnalyzer
 from razdel import sentenize
 
 from audiogen import compact, is_scene, plain
+from studio_app import settings, store
 
 FRAGMENT_LIMIT = 240
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
@@ -267,14 +270,25 @@ def normalize(line):
     )
 
 
-def dictionary(path):
-    if not path.exists():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+def dictionary(path, *, root=None, readonly=False):
+    root = settings.OUT if root is None else root
+    source = Path(path).resolve()
+    if source.parent == (settings.ROOT / "books").resolve():
+        key = source.name
+    else:
+        key = sha256(str(source).encode()).hexdigest() + ".json"
+    record = root / "rules" / key
+    imported = source.is_file()
+    if imported:
+        data = json.loads(source.read_text(encoding="utf-8-sig"))
+    else:
+        data = store.get(record, {}, root=root, readonly=readonly)
     if not isinstance(data, dict) or not all(
         k.strip() and isinstance(v, str) and v.strip() for k, v in data.items()
     ):
         raise ValueError(f"Нужен словарь непустых строк в {path}")
+    if imported and not readonly and store.get(record, root=root) != data:
+        store.put(record, data, root=root)
     return data
 
 
