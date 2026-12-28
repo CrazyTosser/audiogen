@@ -94,6 +94,93 @@ async function qwenVoices(model) {
   check(!model.state.rows[1].speaker && speaker(1).value === '', 'Reset fragment voice')
   finish('Studio UI passed')
 }
+async function renormalization(model) {
+  const { fetch: originalFetch, confirm: originalConfirm } = window
+  const settle = () => new Promise(resolve => setTimeout(resolve, 10))
+  const row = text => ({ text, gap: 0 })
+  async function toggleChapter(dialog) {
+    const details = dialog.querySelector('details')
+    const toggled = new Promise(resolve => details.addEventListener('toggle', resolve, { once: true }))
+    details.querySelector('summary').click()
+    await toggled
+    await Vue.nextTick()
+  }
+  let started = 0, cancelled, applied
+  window.fetch = async (path, options) => {
+    if (!String(path).startsWith('/renorm-')) return originalFetch(path, options)
+    const data = JSON.parse(options.body)
+    const reply = value => ({ ok: true, json: async () => value })
+    if (path === '/renorm-start') return reply({ token: String(++started) })
+    if (path === '/renorm-cancel') cancelled = data.token
+    if (path === '/renorm-status') return reply({
+      status: 'ready', done: 2, total: 2, chapters: [
+        { chapter: 1, changes: [
+          { id: 'a', before: null, working: [row('Мой текст')], fresh: [row('Текст')], kind: 'unknown', selected: false },
+          { id: 'b', before: [row('Пять')], working: [row('В пять')], fresh: [row('В пять часов')], kind: 'conflict', selected: false },
+        ] },
+        { chapter: 2, changes: [], unopened: true, prepare: true },
+      ],
+    })
+    if (path === '/renorm-apply') applied = data
+    return reply({ chapters: 1, warnings: [], rerecord: 0, rebuild: 0, missing: 0 })
+  }
+  try {
+    model.dirty = true
+    window.confirm = () => false
+    get('renorm').click()
+    await settle()
+    check(!started && model.dirty, 'Отмена запуска с несохранённым текстом')
+    model.dirty = false
+    get('renorm').click()
+    await settle()
+    const dialog = get('renormDialog')
+    check(!dialog.querySelector('.renorm-change'), 'Свернутая глава не создаёт элементы сравнения')
+    await toggleChapter(dialog)
+    check(dialog.open && dialog.textContent.includes('Прежняя нормализация недоступна'), 'Старая глава без базы')
+    check(dialog.textContent.includes('В пять часов') && dialog.textContent.includes('Пять'), 'Три версии')
+    check(get('applyRenorm').disabled, 'Конфликты исключены по умолчанию')
+    dialog.querySelector('.renorm-prepare').click()
+    await settle()
+    check(!get('applyRenorm').disabled, 'Подготовка без изменения проектов')
+    get('cancelRenorm').click()
+    await settle()
+    check(cancelled === '1' && !applied, 'Отмена без применения')
+    get('renorm').click()
+    await settle()
+    await toggleChapter(dialog)
+    dialog.querySelectorAll('input[value=edit]')[1].click()
+    await Vue.nextTick()
+    const input = dialog.querySelector('textarea')
+    input.value = 'К пяти'
+    input.dispatchEvent(new Event('input'))
+    await settle()
+    await toggleChapter(dialog)
+    check(!dialog.querySelector('.renorm-change'), 'При сворачивании освобождаются элементы сравнения')
+    await toggleChapter(dialog)
+    check(dialog.querySelector('textarea').value === 'К пяти', 'Правка сохраняется после сворачивания')
+    get('applyRenorm').click()
+    await settle()
+    check(applied?.choices['1'].b.texts[0] === 'К пяти' && !applied.choices['1'].a, 'Частичное применение')
+    if (model.busy) await idle()
+  } finally {
+    window.fetch = originalFetch
+    window.confirm = originalConfirm
+  }
+  const originalState = model.state
+  const dialog = get('renormDialog')
+  get('renorm').click()
+  await Vue.nextTick()
+  const deadline = performance.now() + 5000
+  while (dialog.querySelector('progress') && performance.now() < deadline) await settle()
+  check(dialog.open && dialog.textContent.includes('Всего глав 2') &&
+    dialog.textContent.includes('Без рабочей версии 1') && !dialog.querySelector('[role=alert]'),
+    'Сравнение demo.fb2 на сервере. ' + dialog.innerText)
+  check(dialog.querySelector('.renorm-prepare') && !dialog.querySelector('details'),
+    'Для demo.fb2 нужно подготовить только вторую главу')
+  get('cancelRenorm').click()
+  await Vue.nextTick()
+  check(!dialog.open && model.state === originalState && !model.dirty, 'Отмена сохраняет редактор')
+}
 async function run() {
   await idle()
   const { model } = await import('/static/core.js')
@@ -101,6 +188,7 @@ async function run() {
   const rows = () => document.querySelectorAll('article')
   check(rows().length === 2, 'Demo chapter')
   if (model.voices.includes('Ryan')) return qwenVoices(model)
+  await renormalization(model)
   checkOptions(get('voice'), [['Irina', 'Irina (Ж)'], ['Pavel', 'Pavel (М)']])
   checkOptions(document.querySelector('.speaker'), [['', 'Как в главе · Irina (Ж)'], ['Pavel', 'Pavel (М)']])
   const previousVoice = model.voice

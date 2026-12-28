@@ -1,0 +1,227 @@
+"""Предпросмотр обновления книги. Запись разрешена только при подтверждении."""
+
+from collections import Counter
+import io
+import secrets
+import time
+from copy import deepcopy
+from hashlib import sha256
+from threading import RLock, Timer
+
+from audiogen import chapters
+from preparation import dictionary
+from . import library, projects, queue_store, runtime, settings, store
+from .lexicon import apply_accents, dictionaries
+from .normalization_diff import compare, resolve
+
+
+_sessions = {}
+_lock = RLock()
+_TIMEOUT = 1800
+_STALE = "Данные книги изменились. Повторите сравнение."
+
+
+def _expire(token):
+    with _lock:
+        job = _sessions.get(token)
+        if not job:
+            return
+        delay = job["touched"] + _TIMEOUT - time.monotonic()
+        if delay <= 0:
+            del _sessions[token]
+            return
+        timer = Timer(delay, _expire, (token,))
+        timer.daemon = True
+        timer.start()
+
+
+def _inputs(name, voice):
+    if voice not in settings.VOICES:
+        raise ValueError("Неизвестный голос.")
+    book = library.books()[name]
+    raw = book.read_bytes()
+    rules = dictionary(book.with_suffix(".json"), readonly=True)
+    return book, raw, rules, library.prepared(raw, rules), dictionaries(name, readonly=True)
+
+
+def _audio(folder):
+    files = {}
+    for path in folder.glob("*.wav"):
+        stat = path.stat()
+        files[path.name] = (stat.st_mtime_ns, stat.st_size)
+    return files, projects.chapter_takes(folder, readonly=True)
+
+
+def _check_boundaries(items, path, voice, rules, digest):
+    error = "Границы глав не подтверждены. Нельзя безопасно привязать записи."
+    for key, n in store.chapters_after(path.name, voice, len(items)):
+        if key.split("/")[0] == projects.project_key(path, voice, n, rules, digest, readonly=True):
+            raise ValueError(error)
+    # A legacy chapter number alone is not proof of identity. Require a
+    # matching fragment that occurs in only one section of the current book.
+    counts = Counter(text for item in items.values()
+                     for text in {row["text"] for row in item["fresh"]})
+    for item in items.values():
+        state = item["state"]
+        if not state:
+            continue
+        base = state.get("normalization") or {}
+        if base.get("source"):
+            if base["source"] != item["meta"]["source"]:
+                raise ValueError(error)
+            continue
+        anchors = {row["text"] for row in item["fresh"] if counts[row["text"]] == 1}
+        if not any(row["text"] in anchors for row in state["rows"]):
+            raise ValueError(error)
+
+
+def _calculate(book, voice, token):
+    inputs = _inputs(book, voice)
+    path, raw, rules, cache, _ = inputs
+    sections = list(chapters(io.BytesIO(raw)))
+    digest = sha256(raw)
+    items = {}
+    report = []
+    with _lock:
+        if token not in _sessions:
+            return
+        job = _sessions[token]
+        job["total"] = len(sections)
+
+    for n, lines in enumerate(sections, 1):
+        with _lock:
+            if token not in _sessions:
+                return
+        fresh, blocks = library.fresh_rows(lines, rules)
+        meta = library.source_info(lines, blocks, cache)
+        key = projects.project_key(path, voice, n, rules, digest, readonly=True)
+        folder = settings.OUT / key
+        cached = cache / f"{n}.json"
+        with runtime.lock:
+            state = store.get(folder / "state.json", readonly=True)
+            saved = store.get(cached, readonly=True)
+            audio = _audio(folder) if state else None
+        changes = []
+        if state:
+            working = deepcopy(state)
+            base = working.get("normalization") or {}
+            original = [part for row in base.get("rows", []) if row
+                        for part in row.get("parts", [row])]
+            current = deepcopy(fresh)
+            apply_accents(dict(book=book, rows=original + current + working["rows"]), readonly=True)
+            changes = compare(working, current, blocks)
+        report.append(dict(chapter=n, changes=changes, unopened=state is None,
+                           prepare=state is None and fresh != saved))
+        items[n] = dict(folder=folder, state=state, audio=audio, fresh=fresh, meta=meta,
+                        cached=cached, saved=saved, changes=changes)
+        with _lock:
+            job["done"] = n
+
+    _check_boundaries(items, path, voice, rules, digest)
+    with _lock:
+        job.update(status="ready", chapters=report, inputs=inputs, items=items)
+
+
+def preview(book, voice, token):
+    try:
+        _calculate(book, voice, token)
+    except Exception as exc:
+        with _lock:
+            if token in _sessions:
+                _sessions[token].update(status="error", error=f"Ошибка сравнения. {exc}")
+
+
+def _selection(job, choices, prepare):
+    items = job["items"]
+    if not isinstance(choices, dict) or not isinstance(prepare, list):
+        raise ValueError("Некорректный выбор.")
+    allowed = {str(n): n for n, item in items.items() if item["changes"]}
+    if choices.keys() - allowed.keys() or any(
+        type(n) is not int or n not in items or not job["chapters"][n - 1]["prepare"]
+        for n in prepare
+    ) or len(set(prepare)) != len(prepare):
+        raise ValueError("Неизвестная глава.")
+    selected = dict.fromkeys(prepare)
+    for key, group in choices.items():
+        if not isinstance(group, dict) or not group or any(
+            not isinstance(c, dict) or c.get("mode") not in ("replace", "edit")
+            for c in group.values()
+        ):
+            raise ValueError("Некорректный выбор участка.")
+        selected[allowed[key]] = group
+    if not selected:
+        raise ValueError("Выберите изменения.")
+    return selected
+
+
+def _plan(job, choices, prepare, *, saving):
+    selected = _selection(job, choices, prepare)
+    entries = {}
+    totals = dict(chapters=len(selected), rerecord=0, missing=0, rebuild=0, warnings=[])
+    if saving and _inputs(job["book"], job["voice"]) != job["inputs"]:
+        raise ValueError(_STALE)
+    queued = set()
+    if saving and (settings.OUT / "queue.sqlite").is_file():
+        queued = set(queue_store.folders(settings.OUT))
+    for n, group in selected.items():
+        item = job["items"][n]
+        folder, state, cached = item["folder"], item["state"], item["cached"]
+        target = folder / "state.json"
+        if saving:
+            if folder in queued or folder.name in runtime.busy or folder.name in runtime.pending_runs:
+                raise ValueError(f"Глава {n} в очереди или озвучивается.")
+            if (store.get(target, readonly=True) != state
+                    or store.get(cached, readonly=True) != item["saved"]
+                    or (state and _audio(folder) != item["audio"])):
+                raise ValueError(_STALE)
+        entries[cached] = item["fresh"]
+        entries[cached.with_suffix(".source")] = item["meta"]
+        if group:
+            proposed = resolve(state, item["changes"], group)
+            proposed["normalization"]["source"] = item["meta"]["source"]
+            impact = projects.audio_impact(folder, state, proposed)
+            entries[target] = dict(impact["state"], version=state["version"] + 1)
+            for key in ("rerecord", "missing", "rebuild"):
+                totals[key] += impact[key]
+            totals["warnings"].extend(f"Глава {n}. {msg}" for msg in impact["warnings"])
+    return totals, entries
+
+
+def dispatch(action, data):
+    if action == "renorm-start":
+        token = secrets.token_urlsafe()
+        name, voice = data["book"], data["voice"]
+        with _lock:
+            _sessions[token] = dict(book=name, voice=voice, touched=time.monotonic(),
+                                    status="running", done=0, total=0)
+        _expire(token)
+        runtime.background.submit(preview, name, voice, token)
+        return dict(token=token)
+
+    token = data["token"]
+    with _lock:
+        job = _sessions.get(token)
+        if not job:
+            raise ValueError("Просмотр завершён. Повторите сравнение.")
+        job["touched"] = time.monotonic()
+        if action == "renorm-cancel":
+            del _sessions[token]
+            return {}
+        if action == "renorm-status":
+            return {k: job[k] for k in ("status", "error", "done", "total", "chapters") if k in job}
+        if job["status"] != "ready":
+            raise ValueError("Сравнение ещё не завершено.")
+    choices = data.get("choices", {})
+    prepare = data.get("prepareChapters", [])
+    if action == "renorm-estimate":
+        return _plan(job, choices, prepare, saving=False)[0]
+    if action != "renorm-apply":
+        raise ValueError("Неизвестное действие.")
+    with runtime.lock:
+        totals, entries = _plan(job, choices, prepare, saving=True)
+        with _lock:
+            if token not in _sessions:
+                raise ValueError("Просмотр завершён.")
+            store.put_many(entries)
+            del _sessions[token]
+        return totals

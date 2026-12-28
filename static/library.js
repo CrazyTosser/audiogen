@@ -24,3 +24,11 @@ export async function loadBook(selection) {
   Object.assign(model, { heading, state: null, drafts: [], selection: null })
   return heading
 }
+
+export async function refreshAfterNormalization() {
+  const { book, voice, chapter, state } = model
+  const selection = await chapterList(book, voice, chapter)
+  model.titles = selection.titles
+  model.disabledChapters = selection.disabledChapters
+  if (state) draw(await api('open', { book, voice, chapter }))
+}

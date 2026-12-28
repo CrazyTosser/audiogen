@@ -57,13 +57,15 @@ def enqueue_book(data):
     for n in sorted(set(chosen)):
         try:
 
+            metadata = {}
+
             def prepare():
                 return normalized_rows(
-                    book, raw, rules, n, cache=cache, lines=sections[n - 1]
+                    book, raw, rules, n, cache=cache, lines=sections[n - 1], metadata=metadata
                 )
 
             with runtime.lock:
-                current = chapter_state(book, voice, n, rules, digest, prepare)
+                current = chapter_state(book, voice, n, rules, digest, prepare, metadata)
                 if current["active"]:
                     result["active"].append(n)
                 elif current["compiled"]:
@@ -117,6 +119,10 @@ def chapter_list(book, voice):
 
 
 def dispatch(action, data):
+    if action.startswith("renorm-"):
+        from .renormalization import dispatch as renormalize
+
+        return renormalize(action, data)
     if action == "enqueue-book":
         return enqueue_book(data)
     if action == "queue-pause":
@@ -179,6 +185,7 @@ def dispatch(action, data):
         if action in ("restore", "switch", "checkpoint"):
             if action == "checkpoint":
                 state["checkpoint"] = rows
+                state["_checkpoint_base"] = state.get("normalization")
             else:
                 if key in runtime.busy:
                     raise ValueError(
@@ -188,6 +195,7 @@ def dispatch(action, data):
                     if "checkpoint" not in state:
                         raise ValueError("Нет сохранённой копии.")
                     replacement = state["checkpoint"]
+                    base = state.get("_checkpoint_base")
                 else:
                     book = books()[state["book"]]
                     raw = book.read_bytes()
@@ -211,19 +219,28 @@ def dispatch(action, data):
                                 "Исходная глава изменилась. Откройте её заново."
                             )
                         replacement = source["rows"]
+                        base = source.get("normalization")
                     elif data["mode"] == "reset":
-                        replacement = normalized_rows(book, raw, rules, n)
+                        base = {}
+                        replacement = normalized_rows(book, raw, rules, n, metadata=base)
+                        base["rows"] = [row.copy() for row in replacement]
                         if not replacement:
                             raise ValueError("В главе нет текста для озвучки")
                     else:
                         raise ValueError("Неизвестный режим смены голоса.")
                 if replacement != rows:
                     if action == "switch":
-                        state.setdefault("checkpoint", rows)
+                        if "checkpoint" not in state:
+                            state["checkpoint"] = rows
+                            state["_checkpoint_base"] = state.get("normalization")
                     state["rows"] = replacement
                     apply_accents(state)
                     (folder / "chapter.wav").unlink(missing_ok=True)
                     runtime.errors.pop(key, None)
+                if base:
+                    state["normalization"] = base
+                else:
+                    state.pop("normalization", None)
             state["version"] += 1
             if key in runtime.busy:
                 runtime.batches[key]["version"] = state["version"]
@@ -369,6 +386,14 @@ def dispatch(action, data):
                     raise ValueError(
                         f"После объединения {len(merged)} символов. Максимум 240."
                     )
+                base = state.get("normalization")
+                if base:
+                    group = base["rows"][start:end + 1]
+                    parts = [part for row in group if row for part in row.get("parts", [row])]
+                    combined = {"parts": parts} if all(group) else None
+                    base["rows"][start:end + 1] = [combined]
+                    if base.get("ranges"):
+                        base["ranges"][start:end + 1] = [None]
                 updated[start : end + 1] = [
                     dict(
                         updated[end],
@@ -381,6 +406,7 @@ def dispatch(action, data):
             apply_accents(state)
             if data.get("checkpoint"):
                 state["checkpoint"] = updated
+                state["_checkpoint_base"] = state.get("normalization")
         elif action not in ("generate", "enqueue"):
             raise ValueError("Неизвестное действие")
         if key not in runtime.busy:

@@ -318,6 +318,7 @@ class Editor(unittest.TestCase):
                 for component in (
                     "App",
                     "LibraryPanel",
+                    "RenormalizationDialog",
                     "BatchDialog",
                     "VoiceDialog",
                     "QueuePanel",

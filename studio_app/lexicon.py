@@ -10,9 +10,9 @@ def accent_file(book):
     return settings.OUT / "accents" / (name + ".json")
 
 
-def lexicon(book):
+def lexicon(book, *, readonly=False):
     path = accent_file(book)
-    raw = store.get(path)
+    raw = store.get(path, readonly=readonly)
     if raw is None:
         return {
             "stress": {},
@@ -22,12 +22,12 @@ def lexicon(book):
     return raw if "stress" in raw else {"stress": raw, "pronunciation": {}}
 
 
-def dictionaries(book):
-    return {"global": lexicon(None), "book": lexicon(book)}
+def dictionaries(book, *, readonly=False):
+    return {"global": lexicon(None, readonly=readonly), "book": lexicon(book, readonly=readonly)}
 
 
-def apply_accents(state):
-    rules = dictionaries(state["book"])
+def apply_accents(state, *, readonly=False):
+    rules = dictionaries(state["book"], readonly=readonly)
     words = {}
     for scope in ("global", "book"):
         words.update(rules[scope]["stress"])

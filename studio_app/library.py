@@ -30,6 +30,18 @@ def books():
 MAX_BOOK = 64 * 1024 * 1024
 
 
+def fresh_rows(lines, rules, **callbacks):
+    blocks = []
+    rows = list(speech_rows(lines, rules, on_block=blocks.append, **callbacks))
+    return rows, blocks
+
+
+def source_info(lines, blocks, cache):
+    source = [(type(line).__name__, str(line)) for line in lines]
+    return dict(ranges=blocks, source=sha256(repr(source).encode()).hexdigest(),
+                preparation=cache.name)
+
+
 def prepared(raw, rules):
     version = b"".join(
         (Path(__file__).resolve().parents[1] / f).read_bytes()
@@ -144,7 +156,8 @@ def import_book(name, raw, emit):
     entries = {}
     for n, lines in enumerate(sections, 1):
         title = []
-        rows = list(speech_rows(lines, rules, on_line=tick, on_title=title.append))
+        rows, blocks = fresh_rows(lines, rules, on_line=tick, on_title=title.append)
+        entries[cache / f"{n}.source"] = source_info(lines, blocks, cache)
         titles.append(title[0][:70] if title else SCENE_TITLE)
         has_text |= bool(rows)
         log.debug(
@@ -166,18 +179,22 @@ def import_book(name, raw, emit):
     return dict(name=name, titles=titles)
 
 
-def normalized_rows(book, raw, rules, n, *, cache=None, lines=None):
+def normalized_rows(book, raw, rules, n, *, cache=None, lines=None, metadata=None):
     if cache is None:
         cache = prepared(raw, rules)
     cached = cache / f"{n}.json"
     rows = store.get(cached)
     if rows is not None:
         log.debug("normalize.cache_hit chapter=%d", n)
+        if metadata is not None:
+            metadata.update(store.get(cache / f"{n}.source", {}))
         return rows
     if lines is None:
         sections = chapters(io.BytesIO(raw))
         lines = next(lines for i, lines in enumerate(sections, 1) if i == n)
     log.debug("normalize.start book=%s chapter=%d blocks=%d", book.name, n, len(lines))
-    rows = list(speech_rows(lines, rules))
+    rows, blocks = fresh_rows(lines, rules)
+    if metadata is not None:
+        metadata.update(source_info(lines, blocks, cache))
     log.debug("normalize.done chapter=%d fragments=%d", n, len(rows))
     return rows

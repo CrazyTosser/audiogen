@@ -18,7 +18,7 @@ from . import runtime
 from . import settings
 from .api import dispatch
 from .library import MAX_BOOK, import_book
-from .projects import load
+from .projects import compiled_available, load
 from .runtime import snapshot
 from neural import log
 
@@ -167,7 +167,13 @@ class Handler(BaseHTTPRequestHandler):
             target = Path(tmp) / "chapter.mp3"
             try:
                 state = load(folder)
+                if not compiled_available(folder, state):
+                    return self.send_error(404)
                 export_mp3(source, target, state)
+                # The editor may have applied changes while FFmpeg was working.
+                current = load(folder)
+                if current["version"] != state["version"] or not compiled_available(folder, current):
+                    return self.send_error(404)
             except (OSError, RuntimeError, subprocess.SubprocessError, ImportError):
                 log.exception("mp3.failed id=%s", folder.name)
                 return self.send(

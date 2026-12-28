@@ -1,0 +1,74 @@
+#renorm {
+  align-self: end;
+}
+#renormDialog {
+  width: min(940px, 96vw);
+  overflow-wrap: anywhere;
+}
+#renormDialog fieldset {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  margin: 0 0 16px;
+}
+#renormDialog progress,
+#renormDialog textarea {
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+  accent-color: #17604d;
+}
+#renormDialog textarea {
+  border-radius: 6px;
+  padding: 8px;
+  font: 15px system-ui;
+  color: #242d2a;
+  border: 1px solid #b8d7ca;
+}
+#renormDialog [role=alert] {
+  color: #a13931;
+}
+#renormDialog input {
+  accent-color: #17604d;
+}
+.renorm-list {
+  margin-top: 12px;
+  max-height: 45vh;
+  overflow: auto;
+  border-bottom: 1px solid #d5dad3;
+}
+.renorm-list section {
+  padding: 12px 4px;
+  border-top: 1px solid #d5dad3;
+}
+.renorm-list section > strong {
+  margin-right: 10px;
+}
+.renorm-list summary {
+  cursor: pointer;
+  margin-top: 6px;
+  color: #17604d;
+}
+.renorm-change > span {
+  color: #8e5c15;
+}
+.renorm-list .line {
+  margin: 10px 0;
+}
+.renorm-versions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+.renorm-versions > div {
+  padding: 12px;
+  border-radius: 10px;
+  background: #f6f5f0;
+}
+.renorm-versions > div:last-child {
+  background: #edf8f1;
+}
+.renorm-versions p {
+  margin: 8px 0 0;
+}

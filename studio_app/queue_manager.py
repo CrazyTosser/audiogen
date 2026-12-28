@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import neural
 from . import runtime, settings, journal, queue_store
-from .projects import chapter_takes, load, recording
+from .projects import chapter_takes, load, recording, save
 from .runtime import notify_queue
 from .synthesis import live, run_take, static_groups, take_groups, work_units
 from neural import log
@@ -252,6 +252,8 @@ def assemble(folder, batch, inputs):
             if state["version"] != batch["version"] or _inputs(folder, state) != inputs:
                 raise ValueError("Глава или записи изменились. Повторите сборку.")
             target.replace(folder / "chapter.wav")
+            if state.pop("assembly_stale", False):
+                save(folder, state)
             _release(folder)
     except Exception as exc:
         with runtime.lock:

@@ -6,7 +6,7 @@ DEFAULTS = dict(
 )
 
 
-def rows(lines, rules, pauses=None, on_line=None, on_title=None):
+def rows(lines, rules, pauses=None, on_line=None, on_title=None, on_block=None):
     timings = DEFAULTS | (pauses or {})
     previous = None
     scene = False
@@ -41,12 +41,16 @@ def rows(lines, rules, pauses=None, on_line=None, on_title=None):
                 if scene:
                     row["gap"] = max(row["gap"], timings["scene"])
                     row["scene_after"] = True
+                if on_block:
+                    on_block(block)
                 yield row
             previous = text, kind, number
             scene = False
         if on_line:
             on_line()
     if previous:
+        if on_block:
+            on_block(previous[2])
         yield {"text": previous[0], "gap": 0}
 
 

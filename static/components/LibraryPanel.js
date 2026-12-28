@@ -2,6 +2,7 @@ import { model, voiceLabel, api, task, titles, book, chapter, voice } from '../c
 import { draw, save, openChapter } from '../editor.js'
 import { nextTick, ref, reactive } from '../vue.js'
 import { chapterList, loadBook } from '../library.js'
+import RenormalizationDialog from './RenormalizationDialog.js'
 import BatchDialog from './BatchDialog.js'
 import VoiceDialog from './VoiceDialog.js'
 
@@ -27,6 +28,7 @@ export default {
           <option v-for="name in model.voices" :key="name" :value="name">{{voiceLabel(name)}}</option>
         </select>
       </label>
+      <button id="renorm" @click="renorm.show()" :disabled="!model.book">Повторно нормализовать</button>
       <button id="batch" @click="batch.show()" :disabled="!model.state">Озвучить главы…</button>
       <button id="add" @click="picker.click()" class="primary">＋ Добавить FB2 / ZIP</button>
       <input
@@ -54,12 +56,14 @@ export default {
         aria-label="Обработка книги"
       ></progress>
     </section>
+    <renormalization-dialog ref="renorm"></renormalization-dialog>
     <batch-dialog ref="batch" @report="report=$event"></batch-dialog>
     <voice-dialog ref="switcher"></voice-dialog>
   `,
-  components: { BatchDialog, VoiceDialog },
+  components: { RenormalizationDialog, BatchDialog, VoiceDialog },
   setup() {
     const batch = ref(null),
+      renorm = ref(null),
       switcher = ref(null),
       picker = ref(null),
       report = ref('')
@@ -175,6 +179,6 @@ export default {
         return 'Выбран голос ' + next
       })
     }
-    return { model, voiceLabel, titles, batch, switcher, picker, report, upload, importFile, navigate, changeVoice }
+    return { model, voiceLabel, titles, batch, renorm, switcher, picker, report, upload, importFile, navigate, changeVoice }
   },
 }

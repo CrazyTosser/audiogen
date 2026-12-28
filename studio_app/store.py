@@ -239,9 +239,9 @@ def delete(path, *, root=None):
             )
 
 
-def documents(folder, pattern):
+def documents(folder, pattern, *, readonly=False):
     root = _root(None)
-    with _transaction(root) as db:
+    with _readonly(root) if readonly else _transaction(root) as db:
         return {
             root / key: json.loads(value)
             for key, value in db.execute(
@@ -253,3 +253,16 @@ def documents(folder, pattern):
 
 def paths(folder, pattern):
     return list(documents(folder, pattern))
+
+
+def chapters_after(book, voice, last):
+    """Find saved chapters that no longer fit the parsed book."""
+    with _readonly(_root(None)) as db:
+        return db.execute(
+            """SELECT key, json_extract(value, '$.chapter') FROM documents
+               WHERE key GLOB '*/state.json'
+               AND json_extract(value, '$.book') = ?
+               AND json_extract(value, '$.voice') = ?
+               AND json_extract(value, '$.chapter') > ?""",
+            (book, voice, last),
+        ).fetchall()
