@@ -17,8 +17,8 @@ for gpu in range(2):
 devices = Devices()
 
 
-def acquire(engine):
-    return workers.get() if settings.WINDOWS else devices.get(engine)
+def acquire(engine, kind="custom"):
+    return workers.get() if settings.WINDOWS else devices.get(engine, kind)
 
 
 def release(pool):

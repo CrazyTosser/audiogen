@@ -6,7 +6,7 @@ from pathlib import Path
 
 import neural
 from . import runtime, journal
-from . import settings, store
+from . import settings, store, voice_profiles
 from .projects import alternatives, clear_audio, recording
 from .runtime import notify_queue
 from audiogen import render
@@ -44,11 +44,23 @@ def take_plan(profile, count, mixed):
 
 
 def gpu_synthesis(pool, text, target, voice, profile=None, temperature=None):
-    result = pool.submit(
-        neural.synthesize, text, target, voice, profile, temperature
-    ).result()
+    if voice_profiles.is_designed(voice):
+        ref, transcript = voice_profiles.resolve(voice)
+        result = pool.submit(
+            neural.synthesize_clone, text, target, ref, transcript, profile, temperature
+        ).result()
+    else:
+        result = pool.submit(
+            neural.synthesize, text, target, voice, profile, temperature
+        ).result()
     with runtime.lock:
         runtime.worker_stats[result["gpu"]] = dict(result, completed=time.time())
+
+
+def acquire_voice(voice, options):
+    if voice_profiles.is_designed(voice):
+        return runtime.acquire("sdpa", "base")
+    return runtime.acquire(options.get("_engine", "sdpa-b2"))
 
 
 def generate(folder, voice, i, row):
@@ -58,7 +70,7 @@ def generate(folder, voice, i, row):
     log.debug("worker.wait id=%s run=%d fragment=%d", key, token, i + 1)
     if not wait_ready(key, [i], token):
         return
-    pool = runtime.acquire(row.get("_engine", "sdpa-b2"))
+    pool = acquire_voice(voice, row)
     try:
         with runtime.lock:
             wait_ready(key, [i], token)
@@ -206,10 +218,15 @@ def static_groups(state, groups):
     ):
         return groups
     rows = state["rows"]
-    singles = [g[0] for g in groups if len(g) == 1]
+    singles, paired = [], []
+    for group in groups:
+        voice = rows[group[0]].get("speaker") or state.get("voice", "")
+        if len(group) == 1 and not voice_profiles.is_designed(voice):
+            singles.append(group[0])
+        else:
+            paired.append(group)
     units = {i: work_units(rows[i].get("spoken", rows[i]["text"])) for i in singles}
     ordered = sorted(singles, key=units.get)
-    paired = [g for g in groups if len(g) > 1]
     while ordered:
         i = ordered.pop()
         if ordered and units[i] <= 1.5 * units[ordered[-1]]:
@@ -225,6 +242,8 @@ def run_pair(folder, state, indices):
     rows = state["rows"]
     if not wait_ready(key, indices, token):
         return
+    if any(voice_profiles.is_designed(rows[i].get("speaker") or state["voice"]) for i in indices):
+        raise ValueError("Созданный голос нельзя отправить в пару CustomVoice.")
     pool = runtime.acquire("sdpa-b2")
     try:
         with runtime.lock:
@@ -343,7 +362,7 @@ def continuous_take(folder, state, indices):
     texts = [rows[i].get("spoken", rows[i]["text"]) for i in indices]
     if not wait_ready(key, indices, token):
         return
-    pool = runtime.acquire(state.get("_engine", "sdpa-b2"))
+    pool = acquire_voice(voice, state)
     try:
         with runtime.lock:
             wait_ready(key, indices, token)

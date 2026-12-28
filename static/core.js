@@ -25,17 +25,31 @@ export const model = reactive({
   drafts: [],
   voices: [],
   voiceLabels: {},
+  voiceKinds: {},
+  voiceDesign: {},
   heading: '',
   message: '',
   error: false,
   batches: null,
   disconnected: false,
   queueOpen: false,
+  paused: null,
   titles: [],
   disabledChapters: new Set(),
 })
-export const { book, chapter, voice, state } = toRefs(model)
+export const { book, chapter, voice, state, paused } = toRefs(model)
 export const titles = computed(() => model.titles.map((title, i) => i + 1 + ' · ' + title))
+export function updateCatalog(lib) {
+  model.voices = lib.voices
+  model.voiceLabels = lib.voiceLabels ?? {}
+  model.voiceKinds = lib.voiceKinds ?? {}
+  model.voiceDesign = lib.voiceDesign ?? {}
+}
+export const builtinVoices = computed(() => model.voices.filter(id => !designed(id)))
+export const designedVoices = computed(() => model.voices.filter(designed))
+export function designed(id) {
+  return model.voiceKinds[id] === 'designed'
+}
 export function voiceLabel(name) {
   return model.voiceLabels[name] ?? name
 }
@@ -55,7 +69,7 @@ export async function api(action, data = {}) {
     body: JSON.stringify(data),
   })
   const json = await res.json()
-  if (!res.ok) throw Error(json)
+  if (!res.ok) throw Object.assign(Error(json), { status: res.status })
   return json
 }
 export function status(text, error = false) {

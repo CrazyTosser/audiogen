@@ -1,4 +1,5 @@
-import { model, state } from '../core.js'
+import { computed } from '../vue.js'
+import { model, state, designed } from '../core.js'
 import { clearAudio, ready } from '../editor.js'
 import FragmentRow from './FragmentRow.js'
 
@@ -20,9 +21,10 @@ export default {
         Скачать MP3 ↓
       </a>
     </div>
-    <div class="line" v-if="!['Irina','Pavel'].includes(model.voice)">
+    <div class="line" v-if="model.voiceDesign.enabled">
+      <small v-if="hasDesigned" class="design-note">Для моих голосов используется Base на SDPA. Интонацию задаёт образец. Профиль влияет только на параметры генерации. Выбор движка относится ко встроенным голосам.</small>
       <label>Движок
-        <select id="engine" v-model="model.engine">
+        <select id="engine" v-model="model.engine" :disabled="onlyDesigned">
           <option value="sdpa-b2">SDPA ×2 · по длине</option>
           <option value="faster">Faster</option>
         </select>
@@ -62,6 +64,12 @@ export default {
   emits: ['contextmenu'],
   components: { FragmentRow },
   setup() {
-    return { model, state, ready, clearAudio }
+    const voices = computed(() => model.drafts.length
+      ? model.drafts.map(row => row.speaker || model.voice) : [model.voice])
+    return {
+      model, state, ready, clearAudio,
+      hasDesigned: computed(() => voices.value.some(designed)),
+      onlyDesigned: computed(() => voices.value.every(designed)),
+    }
   },
 }

@@ -48,6 +48,131 @@ const showSwitch = () => new Promise((resolve) => {
   })
   observer.observe(get('switchVoice'), { attributes: true, attributeFilter: ['open'] })
 })
+async function voiceDesigner(model) {
+  const { nextTick } = Vue
+  const originalFetch = window.fetch
+  const originalConfirm = window.confirm
+  const { state, drafts, voice, dirty } = model
+  const originalText = drafts[0].text
+  const snapshot = { voices: model.voices, voiceLabels: model.voiceLabels }
+  const created = 'design_1234'
+  const reply = data => ({ ok: true, json: async () => JSON.parse(JSON.stringify(data)) })
+  const settle = async () => {
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await nextTick()
+  }
+  function type(id, text) {
+    get(id).value = text
+    get(id).dispatchEvent(new Event('input'))
+  }
+  let draft, saved, cancelled, runs = 0
+  window.fetch = async (path, options) => {
+    if (path === '/library') return reply({
+      ...snapshot,
+      voices: [...snapshot.voices, created],
+      voiceLabels: { ...snapshot.voiceLabels, [created]: 'Смотритель' },
+      voiceKinds: { [created]: 'designed' },
+      voiceDesign: { enabled: true, base: true, design: true },
+    })
+    if (!String(path).startsWith('/voice-design-')) return originalFetch(path, options)
+    const data = JSON.parse(options.body)
+    if (path === '/voice-design-start') {
+      runs++
+      const variants = [1, 2, 3].map(i => ({
+        ...data, variantId: runs + '-' + i, status: runs === 2 ? 'queued' : i === 3 ? 'error' : 'ready',
+        url: '/test-player.wav', error: i === 3 ? 'Не удалось создать вариант' : '',
+      }))
+      draft = { draftId: 'draft', runId: runs, variants, previous: runs === 2 ? draft.variants.slice(0, 2) : [] }
+    }
+    if (path === '/voice-design-preview')
+      draft.preview = { ...data, previewId: 'preview', status: 'ready', url: '/take1.wav' }
+    if (path === '/voice-design-save') {
+      saved = data
+      return reply({ id: created, name: data.name })
+    }
+    if (path === '/voice-design-cancel') cancelled = data.draftId
+    return reply(draft)
+  }
+  try {
+    const book = model.book
+    model.book = ''
+    model.voiceDesign = { enabled: true, base: false, design: false }
+    await nextTick()
+    get('createVoice').click()
+    check(get('voiceDesign').open && get('voiceDesign').querySelectorAll('code').length === 2,
+      'Подсказки установки до выбора книги')
+    get('cancelVoice').click()
+    model.book = book
+    model.voiceDesign = { enabled: true, base: true, design: true }
+    model.dirty = true
+    drafts[0].text = 'Новая правка'
+    await nextTick()
+    get('createVoice').click()
+    await nextTick()
+    const dialog = get('voiceDesign')
+    check(dialog.open && document.activeElement === get('designDescription'), 'Фокус описания голоса')
+    get('generateVoices').click()
+    await nextTick()
+    check(dialog.querySelector('[role=alert]') && !runs, 'Пустое описание')
+    type('designDescription', 'Низкий тёплый голос')
+    get('generateVoices').click()
+    await settle()
+    check(dialog.querySelectorAll('audio').length === 2 && dialog.textContent.includes('Не удалось создать вариант'),
+      'Частичная ошибка генерации ' + runs + ' ' + dialog.innerText)
+    const [first, second] = dialog.querySelectorAll('audio')
+    let paused = false
+    Object.defineProperty(first, 'paused', { configurable: true, value: false })
+    first.pause = () => { paused = true }
+    second.dispatchEvent(new Event('play'))
+    check(paused, 'Запуск второго плеера останавливает первый')
+    check(!dialog.querySelectorAll('[name=variant]')[1].disabled, 'Готовый вариант доступен')
+    dialog.querySelectorAll('[name=variant]')[1].click()
+    await nextTick()
+    check(get('previewVoice'), 'Доступность проверки выбранного варианта')
+    get('previewVoice').click()
+    await settle()
+    check(draft.preview.variantId === '1-2' && dialog.querySelectorAll('audio').length === 3, 'Проверка второго варианта')
+    type('designDescription', 'Новый голос')
+    get('generateVoices').click()
+    await settle()
+    check(dialog.querySelectorAll('audio').length === 2 && dialog.textContent.includes('Низкий тёплый голос'),
+      'Старые варианты до получения новых')
+    window.confirm = () => false
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    check(dialog.open && !cancelled, 'Подтверждение закрытия')
+    window.confirm = () => true
+    get('cancelVoice').click()
+    await settle()
+    check(!dialog.open && cancelled === 'draft', 'Отмена повторной генерации')
+    get('createVoice').click()
+    await nextTick()
+    type('designDescription', 'Тихий голос')
+    get('generateVoices').click()
+    await settle()
+    check(!dialog.querySelectorAll('[name=variant]')[1].disabled, 'Готовый вариант доступен')
+    dialog.querySelectorAll('[name=variant]')[1].click()
+    await nextTick()
+    type('designName', ' ryan ')
+    get('saveVoice').click()
+    await nextTick()
+    check(!saved && dialog.textContent.includes('занято'), 'Повтор имени')
+    type('designName', 'Смотритель')
+    get('saveVoice').click()
+    await settle()
+    check(!dialog.open && saved.variantId === '3-2', 'Сохранение выбранного варианта')
+    for (const select of [get('voice'), document.querySelector('.speaker')]) {
+      const option = select.querySelector('optgroup[label="Мои голоса"] option')
+      check(option?.value === created && option.text === 'Смотритель', 'Обновление списка голосов')
+    }
+    check(model.voice === voice && model.state === state && model.dirty && model.drafts[0].text === 'Новая правка',
+      'Сохранность правок и выбранного голоса')
+  } finally {
+    drafts[0].text = originalText
+    model.dirty = dirty
+    window.fetch = originalFetch
+    window.confirm = originalConfirm
+  }
+}
 async function qwenVoices(model) {
   const { save } = await import('/static/editor.js')
   const labels = ['Ryan (М)', 'Vivian (Ж)', 'Aiden (М)', 'Serena (Ж)', 'Uncle_Fu (М)',
@@ -92,6 +217,7 @@ async function qwenVoices(model) {
   await save()
   await Vue.nextTick()
   check(!model.state.rows[1].speaker && speaker(1).value === '', 'Reset fragment voice')
+  await voiceDesigner(model)
   finish('Studio UI passed')
 }
 async function renormalization(model) {
@@ -191,6 +317,9 @@ async function run() {
   await renormalization(model)
   checkOptions(get('voice'), [['Irina', 'Irina (Ж)'], ['Pavel', 'Pavel (М)']])
   checkOptions(document.querySelector('.speaker'), [['', 'Как в главе · Irina (Ж)'], ['Pavel', 'Pavel (М)']])
+  check(!get('createVoice'), 'Создание голоса скрыто в режиме Windows')
+  const capabilities = model.voiceDesign
+  model.voiceDesign = { enabled: true }
   const previousVoice = model.voice
   model.voice = 'Ryan'
   await tick()
@@ -201,6 +330,7 @@ async function run() {
   model.mixedTakes = false
   check(get('profile').options.length === 3, 'Intonation profiles')
   check(rows()[0].textContent.includes('Записать дубли'), 'Takes button')
+  model.voiceDesign = capabilities
   model.voice = previousVoice
   await tick()
   const footer = document.querySelector('footer')

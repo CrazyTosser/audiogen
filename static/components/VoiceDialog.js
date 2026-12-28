@@ -1,4 +1,4 @@
-import { model } from '../core.js'
+import { model, voiceLabel } from '../core.js'
 import { ref } from '../vue.js'
 
 export default {
@@ -29,14 +29,14 @@ export default {
     function choose(next, target) {
       active.value = target.active
       destination.value =
-        model.state.voice +
+        voiceLabel(model.state.voice) +
         ' → ' +
-        next +
+        voiceLabel(next) +
         '. ' +
         (target.active
           ? 'Этот голос занят. Можно открыть его текущую версию.'
           : 'Перенос и сброс заменят рабочую версию главы для ' +
-            next +
+            voiceLabel(next) +
             '. Сохранённая копия останется доступна.')
       dialog.value.returnValue = 'cancel'
       dialog.value.showModal()

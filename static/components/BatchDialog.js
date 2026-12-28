@@ -1,4 +1,4 @@
-import { model, api, task, titles, book, chapter, voice } from '../core.js'
+import { model, voiceLabel, api, task, titles, book, chapter, voice } from '../core.js'
 import { save, openChapter } from '../editor.js'
 import { computed, nextTick, ref } from '../vue.js'
 
@@ -7,7 +7,7 @@ export default {
   template: /* html */ `
     <dialog id="batchDialog" ref="dialog" aria-labelledby="batchTitle">
       <h2 id="batchTitle">Озвучить главы</h2>
-      <strong id="batchInfo">{{model.book}} · {{model.voice}}</strong>
+      <strong id="batchInfo">{{model.book}} · {{voiceLabel(model.voice)}}</strong>
       <p>
         Будут использованы правки для выбранного голоса. Готовые записи и главы в очереди пропускаются.
       </p>
@@ -65,7 +65,7 @@ export default {
           'report',
           [
             book.value,
-            voice.value,
+            voiceLabel(voice.value),
             'Добавлено глав ' + result.queued.length,
             'Уже готовы ' + result.ready.length,
             'Уже в работе ' + result.active.length,
@@ -78,6 +78,6 @@ export default {
         return failed.length ? 'Не все главы добавлены. См. отчёт.' : 'Очередь обновлена'
       })
     }
-    return { dialog, available, selected, titles, model, submitChapters }
+    return { dialog, voiceLabel, available, selected, titles, model, submitChapters }
   },
 }

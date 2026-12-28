@@ -32,6 +32,11 @@ log.setLevel(os.getenv("AUDIOGEN_LOG_LEVEL", "DEBUG").upper())
 
 MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
 WEIGHTS = Path("/models/qwen")
+MODELS = {
+    "custom": MODEL,
+    "design": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+    "base": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+}
 STYLE = (
     "Continue reading the same Russian audiobook in a steady, neutral narrative voice. "
     "Maintain the same pitch range, timbre, volume and moderate speaking rate throughout. "
@@ -62,10 +67,38 @@ PROFILES = {
 }
 
 
-def check_weights():
+def weights_path(kind="custom"):
+    if kind not in MODELS:
+        raise ValueError(f"Неизвестная модель Qwen: {kind}")
+    return WEIGHTS if kind == "custom" else WEIGHTS.with_name(f"qwen-{kind}")
+
+
+def model_revision(kind="custom"):
+    return (weights_path(kind) / "revision.txt").read_text().strip()
+
+
+def download_model(kind):
+    from huggingface_hub import model_info, snapshot_download
+
+    root = weights_path(kind)
+    repo = MODELS[kind]
+    revision = model_info(repo).sha
+    marker = root / "revision.txt"
+    marker.unlink(missing_ok=True)
+    snapshot_download(repo, revision=revision, local_dir=root)
+    marker.write_text(revision)
+
+
+def check_weights(kind="custom"):
+    root = weights_path(kind)
     required = ("config.json", "generation_config.json", "speech_tokenizer/config.json")
-    missing = [name for name in required if not (WEIGHTS / name).is_file()]
-    for folder in (WEIGHTS, WEIGHTS / "speech_tokenizer"):
+    missing = [name for name in required if not (root / name).is_file()]
+    # Existing CustomVoice installations may predate revision markers.
+    if kind != "custom" and (
+        not (root / "revision.txt").is_file() or not model_revision(kind)
+    ):
+        missing.append("revision.txt")
+    for folder in (root, root / "speech_tokenizer"):
         if not any(
             p.is_file() and p.stat().st_size
             for pattern in ("*.safetensors", "*.bin")
@@ -73,16 +106,19 @@ def check_weights():
         ):
             missing.append(str(folder / "*.safetensors"))
     if missing:
+        command = "docker compose run --rm download"
+        if kind != "custom":
+            command += f" download --model {kind}"
         raise FileNotFoundError(
-            f"Модель Qwen недоступна в {WEIGHTS}. Не найдены файлы: {', '.join(missing)}. "
+            f"Модель {MODELS[kind]} недоступна в {root}. Не найдены файлы: {', '.join(missing)}. "
             "Проверьте подключение /models в Docker Compose. AUDIOGEN_MODELS_DIR должен "
-            "указывать на папку, содержащую qwen. Если весов нет, выполните docker compose run --rm download."
+            f"указывать на папку, содержащую {root.name}. Если весов нет, выполните {command}."
         )
 
 
-def initialize(index, attention=None):
+def initialize(index, attention=None, kind="custom"):
     global model, gpu_index
-    check_weights()
+    check_weights(kind)
     gpu_index = index
     import torch
     from qwen_tts import Qwen3TTSModel
@@ -96,9 +132,10 @@ def initialize(index, attention=None):
     attention = attention or os.getenv("AUDIOGEN_ATTN", "sdpa")
     if attention not in ("sdpa", "eager", "flash_attention_2"):
         raise ValueError("AUDIOGEN_ATTN must be sdpa, eager or flash_attention_2")
-    log.debug("model.load gpu=%s device=%s", index, torch.cuda.get_device_name(index))
+    start = time.monotonic()
+    log.debug("model.load gpu=%s device=%s kind=%s", index, torch.cuda.get_device_name(index), kind)
     model = Qwen3TTSModel.from_pretrained(
-        str(WEIGHTS),
+        str(weights_path(kind)),
         device_map=f"cuda:{index}",
         dtype=torch.bfloat16,
         attn_implementation=attention,
@@ -117,10 +154,12 @@ def initialize(index, attention=None):
             next(module.parameters()).dtype,
         )
     log.info(
-        "model.ready gpu=%s attention=%s allocated_mib=%.0f",
+        "model.ready gpu=%s attention=%s allocated_mib=%.0f kind=%s elapsed=%.2f",
         index,
         attention,
         torch.cuda.memory_allocated(index) / 2**20,
+        kind,
+        time.monotonic() - start,
     )
 
 
@@ -200,14 +239,20 @@ def render_qwen(
     guard=False,
     profile=None,
     temperature=None,
+    voice_options=None,
 ):
     import numpy as np
 
     if generate is None:
         generate = model.generate_custom_voice
-    text, style, syllables, short, limit, options = generation_options(
+    spoken, style, syllables, short, limit, options = generation_options(
         text, profile, temperature, guard
     )
+    if voice_options is None:
+        voice_options = dict(speaker=speaker, instruct=style)
+    # The Design reference must correspond exactly to the saved transcript.
+    if "speaker" in voice_options or "ref_audio" in voice_options:
+        text = spoken
     target = 0.20 + 0.24 * syllables
     attempts = 3 if short or guard else 1
     best = None
@@ -219,8 +264,7 @@ def render_qwen(
             audio, rate = generate(
                 text=text,
                 language="Russian",
-                speaker=speaker,
-                instruct=style,
+                **voice_options,
                 **options,
             )
             samples = audio[0]
@@ -328,6 +372,30 @@ def synthesize_pair(jobs, profile, *, generate):
     )
 
 
+def synthesize_design(text, path, description, *, generate=None):
+    return synthesize(
+        text,
+        path,
+        "design",
+        generate=generate if generate is not None else model.generate_voice_design,
+        voice_options=dict(instruct=description),
+    )
+
+
+def synthesize_clone(
+    text, path, ref_audio, ref_text, profile=None, temperature=None, *, generate=None
+):
+    return synthesize(
+        text,
+        path,
+        "base",
+        profile,
+        temperature,
+        generate=generate if generate is not None else model.generate_voice_clone,
+        voice_options=dict(ref_audio=str(ref_audio), ref_text=ref_text),
+    )
+
+
 def synthesize(
     text,
     path,
@@ -338,6 +406,7 @@ def synthesize(
     generate=None,
     first_take=None,
     batch_start=None,
+    voice_options=None,
 ):
     import soundfile as sf
 
@@ -359,6 +428,7 @@ def synthesize(
             profile=profile,
             temperature=temperature,
             first_take=first_take,
+            voice_options=voice_options,
         )
     temp = path.with_suffix(".tmp.wav")
     sf.write(temp, samples, rate, subtype="PCM_16")
@@ -599,6 +669,7 @@ def build_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["download", "check", "read", "preview"])
     parser.add_argument("book", nargs="?", type=Path, default=Path("/demo.fb2"))
+    parser.add_argument("--model", choices=MODELS, help="Модель для загрузки")
     voices = list(store.catalog("qwen", readonly=True))
     parser.add_argument("--speaker", choices=voices, default=voices[0])
     parser.add_argument("--no-stress", action="store_true", help=argparse.SUPPRESS)
@@ -613,14 +684,10 @@ if __name__ == "__main__":
     pauses = {k: getattr(args, "pause_" + k) for k in DEFAULTS}
     if not all(0 <= ms <= 10000 for ms in pauses.values()):
         parser.error("Допустимая пауза от 0 до 10000 мс")
+    if args.model is not None and args.action != "download":
+        parser.error("--model доступен только для загрузки весов")
     if args.action == "download":
-        from huggingface_hub import model_info, snapshot_download
-
-        revision = model_info(MODEL).sha
-        marker = WEIGHTS / "revision.txt"
-        marker.unlink(missing_ok=True)
-        snapshot_download(MODEL, revision=revision, local_dir=WEIGHTS)
-        marker.write_text(revision)
+        download_model(args.model or "custom")
     elif args.action == "preview":
         rules = dictionary(args.book.with_suffix(".json"), readonly=True)
         for n, lines in enumerate(chapters(args.book), 1):

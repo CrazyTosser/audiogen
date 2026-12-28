@@ -1,0 +1,77 @@
+#createVoice {
+  align-self: end;
+}
+.design-note {
+  flex-basis: 100%;
+}
+#voiceDesign {
+  width: min(660px, 94vw);
+  max-height: 90dvh;
+  overflow-wrap: anywhere;
+}
+#voiceDesign label,
+#voiceDesign code,
+#voiceDesign [role="alert"] {
+  display: block;
+  margin: 10px 0;
+}
+#voiceDesign textarea,
+#voiceDesign input[type="text"],
+#designName {
+  display: block;
+  width: 100%;
+  margin: 5px 0;
+  padding: 9px;
+  color: #242d2a;
+  border: 1px solid #cdd6cf;
+  border-radius: 8px;
+  font: 15px system-ui;
+  resize: vertical;
+}
+#voiceDesign [role="alert"] {
+  color: #a13931;
+}
+.design-variant {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-top: 1px solid #d5dad3;
+  margin-top: 12px;
+  padding-top: 8px;
+}
+.design-variant label {
+  flex: 1;
+  min-width: 125px;
+  cursor: pointer;
+}
+.design-variant:has(:checked) label {
+  color: #17604d;
+  font-weight: 700;
+}
+#voiceDesign audio {
+  display: block;
+  max-width: 100%;
+  height: 42px;
+  margin: 6px 0;
+}
+.design-selected {
+  margin-top: 12px;
+  background: #edf8f1;
+  border-radius: 12px;
+  padding: 15px;
+}
+.design-selected p {
+  margin: 6px 0;
+}
+.design-selected summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+.design-actions {
+  position: sticky;
+  bottom: -24px;
+  justify-content: end;
+  background: white;
+  padding: 14px 0;
+}

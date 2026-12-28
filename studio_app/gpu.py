@@ -6,12 +6,20 @@ from concurrent.futures import Future
 import neural
 
 
-def generator(index, engine):
+OPERATIONS = {
+    "single": ("custom", neural.synthesize),
+    "pair": ("custom", neural.synthesize_pair),
+    "design": ("design", neural.synthesize_design),
+    "clone": ("base", neural.synthesize_clone),
+}
+
+
+def generator(index, engine, kind):
     import torch
 
     torch.cuda.set_device(index)
     torch.set_num_threads(2)
-    if engine == "faster":
+    if engine == "faster" and kind == "custom":
         from faster_qwen3_tts import FasterQwen3TTS
 
         neural.gpu_index = index
@@ -30,16 +38,20 @@ def generator(index, engine):
 
         return generate
 
-    neural.initialize(index, attention="sdpa")
+    neural.initialize(index, attention="sdpa", kind=kind)
+    if kind == "design":
+        return neural.model.generate_voice_design
+    if kind == "base":
+        return neural.model.generate_voice_clone
     return neural.model.generate_custom_voice
 
 
-def serve(index, engine, pipe):
+def serve(index, engine, kind, pipe):
     try:
-        call = generator(index, engine)
+        call = generator(index, engine, kind)
     except Exception as exc:
         neural.log.exception("gpu.init.failed")
-        pipe.send((False, str(exc)))
+        pipe.send((None, str(exc)))
         return
     while True:
         try:
@@ -48,12 +60,12 @@ def serve(index, engine, pipe):
             return
         if request is None:
             return
-        paired, args = request
+        operation, args = request
         try:
-            if paired:
-                result = neural.synthesize_pair(*args, generate=call)
-            else:
-                result = neural.synthesize(*args, generate=call)
+            required, fn = OPERATIONS[operation]
+            if required != kind:
+                raise ValueError("Операция несовместима с моделью.")
+            result = fn(*args, generate=call)
             pipe.send((True, dict(result, engine=engine)))
         except Exception as exc:
             neural.log.exception("gpu.synthesis.failed")
@@ -67,12 +79,18 @@ class Lane:
     def submit(self, fn, *args):
         future = Future()
         try:
-            self.pipe.send((fn is neural.synthesize_pair, args))
+            operation = next(k for k, (_, handler) in OPERATIONS.items() if handler is fn)
+            self.pipe.send((operation, args))
             ok, result = self.pipe.recv()
+            if ok is None:
+                self.card.kind = None
             if not ok:
                 raise RuntimeError(result)
             future.set_result(result)
         except Exception as exc:
+            if isinstance(exc, (EOFError, OSError)):
+                self.card.kind = None
+                exc = RuntimeError("Потеряно соединение с процессом синтеза.")
             future.set_exception(exc)
         return future
 
@@ -80,12 +98,12 @@ class Lane:
 class Card:
     def __init__(self, index):
         self.index = index
-        self.process = self.engine = None
+        self.process = self.engine = self.kind = None
         self.free = []
         self.used = 0
 
-    def start(self, engine):
-        neural.check_weights()
+    def start(self, engine, kind):
+        neural.check_weights(kind)
         if self.process:
             for lane in self.free:
                 try:
@@ -100,9 +118,9 @@ class Card:
         ctx = neural.multiprocessing.get_context("spawn")
         parent, child = ctx.Pipe()
         self.free = [Lane(self, parent)]
-        self.engine = engine
+        self.engine, self.kind = engine, kind
         self.process = ctx.Process(
-            target=serve, args=(self.index, engine, child), daemon=True
+            target=serve, args=(self.index, engine, kind, child), daemon=True
         )
         self.process.start()
         child.close()
@@ -113,17 +131,17 @@ class Devices:
         self.cards = [Card(i) for i in range(2)]
         self.changed = threading.Condition()
 
-    def get(self, engine):
+    def get(self, engine, kind="custom"):
         with self.changed:
             while True:
                 for card in sorted(
-                    self.cards, key=lambda c: (c.used, c.engine != engine)
+                    self.cards, key=lambda c: (c.used, (c.kind, c.engine) != (kind, engine))
                 ):
                     if not card.used and (
-                        card.engine != engine or not card.process.is_alive()
+                        (card.kind, card.engine) != (kind, engine) or not card.process.is_alive()
                     ):
-                        card.start(engine)
-                    if card.engine == engine and card.free and card.process.is_alive():
+                        card.start(engine, kind)
+                    if card.kind == kind and card.engine == engine and card.free and card.process.is_alive():
                         card.used += 1
                         return card.free.pop()
                 self.changed.wait()

@@ -1,4 +1,4 @@
-import { model, api, status } from './core.js'
+import { model, api, status, voiceLabel } from './core.js'
 import { computed } from './vue.js'
 
 export async function cancelJob(id, index) {
@@ -18,7 +18,7 @@ export async function cancelJob(id, index) {
         ' · ' +
         batch.book +
         ' (' +
-        batch.voice +
+        voiceLabel(batch.voice) +
         ')? Готовые фрагменты сохранятся.',
     )
   )

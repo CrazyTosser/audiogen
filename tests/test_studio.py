@@ -21,6 +21,7 @@ from studio_app import (
     synthesis,
 )
 from studio_app.server import Handler
+from tests.direct_speech_cases import CASES
 from tests.test_queue_resume import QueueCase, wav
 
 
@@ -318,9 +319,10 @@ class Editor(unittest.TestCase):
                 for component in (
                     "App",
                     "LibraryPanel",
-                    "RenormalizationDialog",
                     "BatchDialog",
+                    "RenormalizationDialog",
                     "VoiceDialog",
+                    "VoiceDesignDialog",
                     "QueuePanel",
                     "LexiconPanel",
                     "ChapterEditor",
@@ -1372,3 +1374,93 @@ class SceneBooks(unittest.TestCase):
                         [c.args[0] for c in render.call_args_list],
                         [["До."], ["После."]] + ([["Конец."]] if batch else []),
                     )
+
+
+class DirectSpeechBooks(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(settings, "ROOT", root))
+        self.enterContext(patch.object(settings, "OUT", root / "studio"))
+        self.enterContext(patch.object(settings, "WINDOWS", True))
+        self.args = dict(book="dialogue.fb2", voice=settings.VOICES[0])
+        sections = "".join(f"<section><p>{line}</p></section>" for line, _ in CASES)
+        self.raw = f"<FictionBook><body>{sections}</body></FictionBook>".encode()
+        self.events = []
+        self.imported = library.import_book(
+            self.args["book"], self.raw, self.events.append
+        )
+        self.book = library.books()[self.args["book"]]
+
+    def test_import_and_open(self):
+        self.assertEqual(self.imported["titles"], [line[:70] for line, _ in CASES])
+        for key in ("done", "total", "chapter"):
+            self.assertEqual(self.events[-1][key], len(CASES))
+        cache = library.prepared(self.raw, {})
+        prepared = store.documents(cache, "*.json")
+        for n, (line, texts) in enumerate(CASES, 1):
+            with self.subTest(chapter=n):
+                rows = prepared[cache / f"{n}.json"]
+                self.assertEqual([r["text"] for r in rows], texts)
+                self.assertEqual(
+                    [(r["text"], r["gap"]) for r in rows],
+                    list(neural.fragments([line], {})),
+                )
+                with patch.object(library, "speech_rows", side_effect=AssertionError):
+                    opened = api.dispatch("open", dict(self.args, chapter=n))
+                self.assertEqual(projects.load(settings.OUT / opened["id"])["rows"], rows)
+
+        for batch in (False, True):
+            with (
+                self.subTest(batch=batch),
+                patch.object(settings, "OUT", settings.ROOT / f"uncached-{batch}"),
+            ):
+                if batch:
+                    with patch.object(api, "dispatch") as enqueue:
+                        report = api.enqueue_book(dict(self.args, chapters="all"))
+                    self.assertEqual(report["queued"], list(range(1, len(CASES) + 1)))
+                    self.assertEqual(enqueue.call_count, len(CASES))
+                for n in range(1, len(CASES) + 1):
+                    expected = prepared[cache / f"{n}.json"]
+                    self.assertEqual(
+                        library.normalized_rows(self.book, self.raw, {}, n), expected
+                    )
+                    if not batch:
+                        api.dispatch("open", dict(self.args, chapter=n))
+                    key = projects.project_key(
+                        self.book, self.args["voice"], n, {}, sha256(self.raw)
+                    )
+                    self.assertEqual(projects.load(settings.OUT / key)["rows"], expected)
+
+    def test_saved_dialogue_and_voice_switch(self):
+        args = dict(self.args, chapter=1)
+        key = projects.project_key(self.book, args["voice"], 1, {}, sha256(self.raw))
+        folder = settings.OUT / key
+        folder.mkdir(parents=True)
+        rows = [dict(text=CASES[0][0].replace("Британию", "Англию"), gap=335)]
+        state = dict(args, rows=rows, checkpoint=rows, version=7)
+        projects.save(folder, state)
+        path = projects.recording(folder, 0, rows[0])
+        wav(path)
+        selected = path.read_bytes()
+        take = "0-00000000000000000001.wav"
+        wav(folder / take, size=2400)
+        store.put(path.with_suffix(".takes.json"), [take])
+        with patch.object(projects, "normalized_rows", side_effect=AssertionError):
+            source = api.dispatch("open", args)
+        self.assertEqual(projects.load(folder), state)
+        self.assertEqual(len(source["rows"]), 1)
+        row = source["rows"][0]
+        self.assertEqual((row["text"], row["gap"]), (rows[0]["text"], 335))
+        self.assertEqual(row["audio"], path.name)
+        self.assertEqual(row["takes"], [take])
+        self.assertEqual(path.read_bytes(), selected)
+
+        target = api.dispatch("open", dict(args, voice=settings.VOICES[1]))
+        origin = dict(sourceVoice=source["voice"], sourceVersion=source["version"])
+        copied = api.dispatch("switch", dict(target, mode="keep", **origin))
+        self.assertEqual(projects.load(settings.OUT / copied["id"])["rows"], rows)
+        reset = api.dispatch("switch", dict(copied, mode="reset", **origin))
+        self.assertEqual([r["text"] for r in reset["rows"]], CASES[0][1])
+        self.assertEqual([r["gap"] for r in reset["rows"]], [100, 220, 0])
+        self.assertEqual(projects.load(folder), state)
+        self.assertEqual(path.read_bytes(), selected)

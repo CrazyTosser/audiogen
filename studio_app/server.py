@@ -15,7 +15,7 @@ from websockets.protocol import OPEN
 from websockets.server import ServerProtocol
 
 from . import runtime
-from . import settings
+from . import settings, voice_design
 from .api import dispatch
 from .library import MAX_BOOK, import_book
 from .projects import compiled_available, load
@@ -198,6 +198,12 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/progress":
             return self.stream_progress()
+        sample = re.fullmatch(r"/voice-design/([a-f0-9]{32})/([a-f0-9]{32})[.]wav", path)
+        if sample:
+            body = voice_design.audio(*sample.groups())
+            if body is None:
+                return self.send_error(404)
+            return self.send(body, "audio/wav")
         if path in ASSETS:
             asset, mime = ASSETS[path]
             return self.send(asset.read_bytes(), mime + "; charset=utf-8")

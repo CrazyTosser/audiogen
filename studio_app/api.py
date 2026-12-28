@@ -3,7 +3,7 @@ from hashlib import sha256
 
 import neural
 from . import runtime
-from . import settings, store
+from . import settings, store, voice_design
 from .lexicon import apply_accents, edit_accent
 from .library import SCENE_TITLE, books, normalized_rows, prepared
 from .projects import (
@@ -137,9 +137,12 @@ def dispatch(action, data):
                 chapters=len(runtime.busy),
                 **runtime.metrics(),
             )
+    if action.startswith("voice-design-"):
+        return voice_design.dispatch(action, data)
     if action == "library":
         return dict(
-            books=list(books()), voices=settings.VOICES, voiceLabels=settings.VOICE_LABELS
+            books=list(books()), **settings.voice_catalog(),
+            voiceDesign=voice_design.capabilities(),
         )
     if action == "chapters":
         return chapter_list(books()[data["book"]], data.get("voice"))

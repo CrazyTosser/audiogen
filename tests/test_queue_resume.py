@@ -135,6 +135,56 @@ class Resume(QueueCase):
             clock.return_value = 205
             self.assertEqual(runtime.active_time(), 115)
 
+    def test_restore_designed_fragment_with_completed_builtin(self):
+        from studio_app import voice_profiles
+
+        with (
+            patch.object(settings, "WINDOWS", False),
+            patch.object(settings, "VOICE_LABELS"),
+            patch.object(settings, "VOICE_KINDS"),
+            patch.object(settings, "VOICES"),
+            patch.object(runtime, "acquire") as acquire,
+            patch.object(runtime, "release"),
+            patch.object(runtime, "worker_stats", {}),
+        ):
+            settings.load_voices()
+            ref = self.root / "sample.wav"
+            wav(ref)
+            voice = voice_profiles.save(
+                "draft", "sample", "Маяк", "Тихий", "Текст.", ref, "v1", "v2"
+            )["id"]
+            state = projects.open_chapter(dict(book="demo.fb2", voice="Ryan", chapter=1))
+            state["rows"][1]["speaker"] = voice
+            state = api.dispatch("save", state)
+            folder = self.root / state["id"]
+            api.dispatch("queue-pause", {"paused": True})
+            api.dispatch("enqueue", state)
+            original = projects.recording(folder, 0, state["rows"][0])
+            wav(original)
+            before = original.read_bytes()
+            settings.load_voices()
+            self.assertEqual(self.restart(), 1)
+            self.assertTrue(runtime.paused)
+            self.assertEqual(runtime.progress[state["id"]], {1: "queued"})
+            api.dispatch("queue-pause", {"paused": False})
+
+            def clone(fn, text, target, source, transcript, *args):
+                self.assertIs(fn, synthesis.neural.synthesize_clone)
+                self.assertEqual((source, transcript), voice_profiles.resolve(voice))
+                wav(target)
+                return Mock(result=lambda: dict(gpu=0, audio=0.1))
+
+            acquire.return_value.submit.side_effect = clone
+            self.run_restored()
+            acquire.assert_called_once_with("sdpa", "base")
+            self.assertEqual(original.read_bytes(), before)
+            self.assertTrue((folder / "chapter.wav").exists())
+            self.assertEqual(self.restart(), 0)
+            api.dispatch("clear-audio", projects.open_chapter(
+                dict(book="demo.fb2", voice="Ryan", chapter=1)
+            ))
+            self.assertEqual(voice_profiles.resolve(voice)[0].read_bytes(), ref.read_bytes())
+
     def test_partial_chapter(self):
         api.dispatch("enqueue", self.state)
         self.assertIn(self.folder, queue_store.folders(self.root))

@@ -88,6 +88,13 @@ class Assembly(QueueCase):
         api.dispatch("enqueue", other)
         try:
             self.assertTrue(occupied.wait(5))
+            # Both rows of the other chapter can start in parallel. Observe
+            # acquisition only after those workers have entered render().
+            with runtime.queue_changed:
+                self.assertTrue(runtime.queue_changed.wait_for(
+                    lambda: all(status == "running" for status in
+                                runtime.progress[other["id"]].values()), 5
+                ))
             with (
                 patch.object(
                     runtime.background, "submit", wraps=runtime.background.submit

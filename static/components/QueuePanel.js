@@ -1,4 +1,4 @@
-import { fragments, model, api, task, status, useEvent } from '../core.js'
+import { fragments, model, voiceLabel, paused, api, task, status, useEvent } from '../core.js'
 import { chapterList, loadBook } from '../library.js'
 
 import { computed, nextTick, ref, onMounted, onUnmounted, watch } from '../vue.js'
@@ -48,11 +48,11 @@ export default {
                 <button :data-job="job" @click="jump(batch,index)">
                   <template v-if="kind==='assembly'">
                     <strong>Сборка · {{job==='running'?'Собирается':'В очереди'}}</strong>
-                    <small>{{batch.book}} · Глава {{batch.chapter}} · {{batch.voice}}</small>
+                    <small>{{batch.book}} · Глава {{batch.chapter}} · {{voiceLabel(batch.voice)}}</small>
                   </template>
                   <template v-else>
                     <strong>Озвучка · № {{index+1}} · {{job==='running'?'Озвучивается':'В очереди'}}</strong>
-                    <small>{{batch.book}} · Глава {{batch.chapter}} · {{batch.speakers[index]}}</small>
+                    <small>{{batch.book}} · Глава {{batch.chapter}} · {{voiceLabel(batch.speakers[index])}}</small>
                     <span>{{batch.texts[index]}}</span>
                   </template>
                 </button>
@@ -62,7 +62,7 @@ export default {
               </div>
               <template v-for="(batch,id) in model.batches" :key="id">
                 <button v-if="!batch.cancelled && !batch.assembly" class="cancel stop" @click="cancelJob(id)">
-                  Отменить главу {{batch.chapter}} · {{batch.book}} · {{batch.voice}}
+                  Отменить главу {{batch.chapter}} · {{batch.book}} · {{voiceLabel(batch.voice)}}
                 </button>
               </template>
             </template>
@@ -204,7 +204,6 @@ export default {
     useEvent(document, 'keydown', (e) => {
       if (e.key === 'Escape') model.queueOpen = false
     })
-    const paused = ref(null)
     const changing = ref(false)
     let request = 0
     async function togglePause() {
@@ -309,6 +308,6 @@ export default {
         socket.close()
       }
     })
-    return { model, queue, paused, changing, togglePause, forecasts, runtime, runtimeTitle, jump, cancelJob, summary, items }
+    return { model, voiceLabel, queue, paused, changing, togglePause, forecasts, runtime, runtimeTitle, jump, cancelJob, summary, items }
   },
 }

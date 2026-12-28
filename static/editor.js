@@ -1,4 +1,4 @@
-import { fragments, titles, state, model, api, task, book, chapter, voice } from './core.js'
+import { fragments, titles, state, model, api, task, book, chapter, voice, voiceLabel } from './core.js'
 import { initPlayback } from './playback.js'
 import { computed, nextTick } from './vue.js'
 
@@ -95,7 +95,7 @@ export function clearAudio() {
         ' («' +
         book.value +
         '», основной голос ' +
-        voice.value +
+        voiceLabel(voice.value) +
         ')? Текст, паузы и настройки голосов сохранятся. Отменить удаление нельзя.',
     )
   )

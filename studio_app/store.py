@@ -10,6 +10,7 @@ from threading import RLock
 
 log = logging.getLogger("audiogen")
 _lock = RLock()
+_VERSION = 2
 _SEED = {
     "qwen": [
         ("Ryan", "М"),
@@ -48,7 +49,16 @@ def _create(db, schema):
         engine TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
         gender TEXT NOT NULL CHECK(gender IN ('М', 'Ж')),
         PRIMARY KEY(engine, name), UNIQUE(engine, position))""")
-    db.execute(f"PRAGMA {schema}.user_version=1")
+    _add_profiles(db, schema)
+
+
+def _add_profiles(db, schema):
+    db.execute(f"""CREATE TABLE {schema}.designed_voices (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL, ref_text TEXT NOT NULL, wav_path TEXT NOT NULL,
+        sha256 TEXT NOT NULL, design_revision TEXT NOT NULL, base_revision TEXT NOT NULL,
+        created_at TEXT NOT NULL, variant_id TEXT NOT NULL UNIQUE)""")
+    db.execute(f"PRAGMA {schema}.user_version={_VERSION}")
 
 
 def _seed(db):
@@ -96,8 +106,17 @@ def _initialize(db, root):
         s: db.execute(f"PRAGMA {s}.user_version").fetchone()[0]
         for s in ("main", "mirror")
     }
-    if any(v not in (0, 1) for v in versions.values()):
+    if any(v not in (0, 1, _VERSION) for v in versions.values()):
         raise OSError("Неизвестная версия базы данных студии.")
+    for schema, version in versions.items():
+        if version == 1:
+            _add_profiles(db, schema)
+            source = "main" if schema == "mirror" else "mirror"
+            if versions[source] == _VERSION:
+                db.execute(
+                    f"INSERT INTO {schema}.designed_voices "
+                    f"SELECT * FROM {source}.designed_voices"
+                )
     files = []
     if not any(versions.values()):
         if (root / ".data-initialized").exists():
@@ -107,11 +126,11 @@ def _initialize(db, root):
         _create(db, "main")
         _seed(db)
         files = _import(db, root)
-        versions["main"] = 1
+        versions["main"] = _VERSION
     for target, source in (("main", "mirror"), ("mirror", "main")):
         if not versions[target]:
             _create(db, target)
-            for table in ("documents", "voices"):
+            for table in ("documents", "voices", "designed_voices"):
                 db.execute(
                     f"INSERT INTO {target}.{table} SELECT * FROM {source}.{table}"
                 )
@@ -133,7 +152,7 @@ def _transaction(root, write=False):
                     not write
                     and marker.exists()
                     and backup.exists()
-                    and db.execute("PRAGMA user_version").fetchone()[0] == 1
+                    and db.execute("PRAGMA user_version").fetchone()[0] == _VERSION
                 ):
                     yield db
                     return
@@ -167,7 +186,7 @@ def _readonly(root):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
                 if not version:
                     continue
-                if version != 1:
+                if version not in (1, _VERSION):
                     raise OSError("Неизвестная версия базы данных студии.")
                 yield db
             return
@@ -191,6 +210,56 @@ def catalog(engine, *, readonly=False):
                 (engine,),
             )
         }
+
+
+def designed_catalog(*, readonly=False):
+    root = _root(None)
+    with _readonly(root) if readonly else _transaction(root) as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+            return {}
+        return dict(db.execute("SELECT id, name FROM designed_voices ORDER BY rowid"))
+
+
+def profile(voice):
+    with _transaction(_root(None)) as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute(
+            "SELECT * FROM designed_voices WHERE id=?", (voice,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def _saved_profile(db, variant_id):
+    row = db.execute(
+        "SELECT id, name FROM designed_voices WHERE variant_id=?", (variant_id,)
+    ).fetchone()
+    return dict(id=row[0], name=row[1]) if row else None
+
+
+def saved_profile(variant_id):
+    with _transaction(_root(None)) as db:
+        return _saved_profile(db, variant_id)
+
+
+def register_profile(profile, publish):
+    """Reserve the name and publish the WAV before committing both catalogues."""
+    with _transaction(_root(None), write=True) as db:
+        existing = _saved_profile(db, profile["variant_id"])
+        if existing:
+            return existing
+        if db.execute(
+            "SELECT 1 FROM designed_voices WHERE name_key=?", (profile["name_key"],)
+        ).fetchone():
+            raise ValueError("Такое название голоса уже занято.")
+        for schema in ("main", "mirror"):
+            db.execute(
+                f"INSERT INTO {schema}.designed_voices VALUES "
+                "(:id, :name, :name_key, :description, :ref_text, :wav_path, :sha256, "
+                ":design_revision, :base_revision, :created_at, :variant_id)",
+                profile,
+            )
+        publish()
+        return dict(id=profile["id"], name=profile["name"])
 
 
 def get(path, default=None, *, root=None, readonly=False):

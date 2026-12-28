@@ -1,10 +1,11 @@
-import { model, voiceLabel, api, task, titles, book, chapter, voice } from '../core.js'
+import { model, voiceLabel, builtinVoices, designedVoices, api, task, titles, book, chapter, voice } from '../core.js'
 import { draw, save, openChapter } from '../editor.js'
 import { nextTick, ref, reactive } from '../vue.js'
 import { chapterList, loadBook } from '../library.js'
 import RenormalizationDialog from './RenormalizationDialog.js'
 import BatchDialog from './BatchDialog.js'
 import VoiceDialog from './VoiceDialog.js'
+import VoiceDesignDialog from './VoiceDesignDialog.js'
 
 export default {
   name: 'LibraryPanel',
@@ -25,9 +26,13 @@ export default {
       <label class="voice-field">
         Голос
         <select id="voice" v-model="model.voice" @change="changeVoice($event.target.value)">
-          <option v-for="name in model.voices" :key="name" :value="name">{{voiceLabel(name)}}</option>
+          <option v-for="name in builtinVoices" :key="name" :value="name">{{voiceLabel(name)}}</option>
+          <optgroup v-if="designedVoices.length" label="Мои голоса">
+            <option v-for="name in designedVoices" :key="name" :value="name">{{voiceLabel(name)}}</option>
+          </optgroup>
         </select>
       </label>
+      <button v-if="model.voiceDesign.enabled" id="createVoice" @click="designer.show()">Создать голос</button>
       <button id="renorm" @click="renorm.show()" :disabled="!model.book">Повторно нормализовать</button>
       <button id="batch" @click="batch.show()" :disabled="!model.state">Озвучить главы…</button>
       <button id="add" @click="picker.click()" class="primary">＋ Добавить FB2 / ZIP</button>
@@ -59,12 +64,14 @@ export default {
     <renormalization-dialog ref="renorm"></renormalization-dialog>
     <batch-dialog ref="batch" @report="report=$event"></batch-dialog>
     <voice-dialog ref="switcher"></voice-dialog>
+    <voice-design-dialog v-if="model.voiceDesign.enabled" ref="designer"></voice-design-dialog>
   `,
-  components: { RenormalizationDialog, BatchDialog, VoiceDialog },
+  components: { RenormalizationDialog, BatchDialog, VoiceDialog, VoiceDesignDialog },
   setup() {
     const batch = ref(null),
       renorm = ref(null),
       switcher = ref(null),
+      designer = ref(null),
       picker = ref(null),
       report = ref('')
     const upload = reactive({ phase: '', counts: '', done: null, total: 1 })
@@ -176,9 +183,9 @@ export default {
               })
         Object.assign(model, selection)
         draw(result)
-        return 'Выбран голос ' + next
+        return 'Выбран голос ' + voiceLabel(next)
       })
     }
-    return { model, voiceLabel, titles, batch, renorm, switcher, picker, report, upload, importFile, navigate, changeVoice }
+    return { model, voiceLabel, builtinVoices, designedVoices, designer, titles, batch, renorm, switcher, picker, report, upload, importFile, navigate, changeVoice }
   },
 }

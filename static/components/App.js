@@ -1,5 +1,5 @@
 import { onMounted, ref } from '../vue.js'
-import { model, api, task, book, voice, useEvent } from '../core.js'
+import { model, api, task, book, voice, useEvent, updateCatalog } from '../core.js'
 import { draw, save } from '../editor.js'
 import { chapterList, loadBook } from '../library.js'
 import ChapterEditor from './ChapterEditor.js'
@@ -36,8 +36,7 @@ function start() {
   task('Загрузка…', async () => {
     const lib = await api('library')
     model.books = lib.books
-    model.voices = lib.voices
-    model.voiceLabels = lib.voiceLabels ?? {}
+    updateCatalog(lib)
     book.value = lib.books[0] || ''
     voice.value = lib.voices[0]
     let last

@@ -2,12 +2,91 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import neural
+from tests.direct_speech_cases import CASES
 
 
 class Pipeline(unittest.TestCase):
+    def test_model_downloads_use_independent_revisions(self):
+        hub = MagicMock()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(neural, "WEIGHTS", Path(tmp) / "qwen"),
+            patch.dict("sys.modules", {"huggingface_hub": hub}),
+        ):
+            for kind, name in (
+                ("custom", "qwen"),
+                ("design", "qwen-design"),
+                ("base", "qwen-base"),
+            ):
+                root = Path(tmp) / name
+                (root / "speech_tokenizer").mkdir(parents=True)
+                for file in (
+                    "config.json",
+                    "generation_config.json",
+                    "speech_tokenizer/config.json",
+                    "model.safetensors",
+                    "speech_tokenizer/model.safetensors",
+                ):
+                    (root / file).write_bytes(b"test")
+                hub.model_info.return_value.sha = kind
+                neural.download_model(kind)
+                hub.snapshot_download.assert_called_with(
+                    neural.MODELS[kind], revision=kind, local_dir=root
+                )
+                neural.check_weights(kind)
+                self.assertEqual(neural.model_revision(kind), kind)
+            hub.snapshot_download.side_effect = OSError("Прервано")
+            with self.assertRaises(OSError):
+                neural.download_model("design")
+            with self.assertRaisesRegex(FileNotFoundError, "--model design"):
+                neural.check_weights("design")
+            neural.check_weights("base")
+            self.assertEqual(neural.model_revision("custom"), "custom")
+
+    def test_design_and_clone_use_distinct_prompts(self):
+        import numpy as np
+
+        sf = MagicMock()
+        sf.write.side_effect = lambda dest, *args, **kw: dest.write_bytes(b"audio")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict("sys.modules", {"torch": MagicMock(), "soundfile": sf}),
+            patch.object(neural, "gpu_index", 0, create=True),
+            patch.object(neural, "model", create=True) as model,
+        ):
+            reference = Path(tmp) / "reference.wav"
+            target = Path(tmp) / "result.wav"
+            text = "После дождя на тропинке остались следы."
+            description = "Низкий, тёплый, спокойный голос."
+            design = model.generate_voice_design
+            clone = model.generate_voice_clone
+            design.return_value = clone.return_value = ([np.ones(180)], 100)
+            neural.synthesize_design(text, reference, description)
+            params = design.call_args.kwargs
+            self.assertEqual(params["language"], "Russian")
+            self.assertEqual(params["instruct"], description)
+            self.assertEqual(params["text"], text)
+            self.assertNotIn("speaker", params)
+            self.assertTrue(reference.is_file())
+            for _ in range(2):
+                neural.synthesize_clone(
+                    "Вскоре мы увидели реку.", target, reference, text, "stable", 0.4
+                )
+            self.assertEqual(clone.call_count, 2)
+            self.assertEqual(*clone.call_args_list)
+            params = clone.call_args.kwargs
+            self.assertEqual(params["ref_audio"], str(reference))
+            self.assertEqual(params["ref_text"], text)
+            self.assertEqual(params["temperature"], 0.4)
+            self.assertIn("max_new_tokens", params)
+            self.assertNotIn("speaker", params)
+            self.assertNotIn("instruct", params)
+            model.generate_custom_voice.assert_not_called()
+            self.assertTrue(target.is_file())
+
     def test_local_weights(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -31,7 +110,6 @@ class Pipeline(unittest.TestCase):
 
     def test_guard_retries_before_writing(self):
         import numpy as np
-        from unittest.mock import MagicMock
 
         sf = MagicMock()
         text = "Город ещё спал."
@@ -459,3 +537,133 @@ class SceneSeparators(unittest.TestCase):
             ):
                 neural.run(book, "Ryan", root)
             self.assertEqual(sorted(p.name for p in root.glob("*/*.wav")), ["0002.wav", "0004.wav"])
+
+
+class DirectSpeech(unittest.TestCase):
+    def test_examples(self):
+        from preparation import split
+
+        for line, expected in CASES:
+            with self.subTest(line=line):
+                self.assertEqual(list(split([line])), expected)
+                self.assertEqual(list(split([line], limit=1000)), expected)
+
+    def test_transitions(self):
+        from preparation import split
+
+        for line, expected in [
+            (
+                "— Да, — сказал он, — да, — повторил он.",
+                ["— Да,", "сказал он,", "— да,", "повторил он."],
+            ),
+            ("— Я... – ёжился он. - Ёлки!", ["— Я…", "ёжился он.", "- Ёлки!"]),
+            ("— Дом — мой, — сказал он.", ["— Дом — мой,", "сказал он."]),
+            (
+                "— Кто-то прошёл 2–3 км, — сказал он.",
+                ["— Кто-то прошёл от двух до трёх километров,", "сказал он."],
+            ),
+        ]:
+            with self.subTest(line=line):
+                self.assertEqual(list(split([line])), expected)
+
+    def test_title_and_new_paragraph(self):
+        from audiogen import Title
+        from preparation import split
+
+        line = "— Да, — сказал он."
+        self.assertEqual(
+            list(split([Title(line), line, line])),
+            [line, "— Да,", "сказал он.", "— Да,", "сказал он."],
+        )
+
+    def test_dictionary_once(self):
+        from preparation import split
+
+        rules = {"Тихо": "Ти́хо", "ответил": "сказал", "сказал": "добавил"}
+        self.assertEqual(
+            list(split(["— Тихо, — ответил он."], rules)),
+            ["— Ти́хо,", "сказал он."],
+        )
+
+    def test_short_limit(self):
+        from preparation import split
+
+        parts = [
+            "— Я долго ждал тебя на берегу у старого моста,",
+            "сказал он и медленно повернулся к окну,",
+            "— а ты так и не пришла.",
+        ]
+        expected = [chunk for part in parts for chunk in split([part], limit=24)]
+        actual = list(split([f"{parts[0]} — {parts[1]} {parts[2]}"], limit=24))
+        self.assertEqual(actual, expected)
+        self.assertEqual(" ".join(actual), " ".join(parts))
+        self.assertTrue(all(0 < len(chunk) <= 24 for chunk in actual))
+
+    def test_dash_with_first_word(self):
+        from preparation import split
+
+        self.assertEqual(
+            list(split(["— Да, — сказал он."], limit=6)), ["— Да,", "сказал", "он."]
+        )
+        self.assertEqual(list(split(["— Да,"], limit=5)), ["— Да,"])
+        self.assertEqual(list(split(["— Дом тут."], limit=5)), ["— Дом", "тут."])
+        with self.assertRaisesRegex(ValueError, "4.*— Да,|— Да,.*4"):
+            next(split(["— Да,"], limit=4))
+        with self.assertRaises(ValueError):
+            list(split(["— Да? — Правда?"], limit=8))
+
+    def test_callbacks(self):
+        from preparation import first_content
+        from prosody import rows
+
+        line, expected = CASES[0]
+        progress, title = MagicMock(), MagicMock()
+        result = list(rows([line], {}, on_line=progress, on_title=title))
+        self.assertEqual([row["text"] for row in result], expected)
+        progress.assert_called_once_with()
+        title.assert_called_once_with(line)
+        self.assertEqual(first_content([line], {}), line)
+
+    def test_pauses(self):
+        from prosody import rows
+
+        line = CASES[0][0]
+        for extra, pauses, gaps, scenes in [
+            ([], {}, [100, 220, 0], []),
+            ([], {"clause": 75, "sentence": 310}, [75, 310, 0], []),
+            (["Рассвело."], {}, [100, 220, 280, 0], []),
+            (["***", "Рассвело."], {}, [100, 220, 850, 0], [2]),
+        ]:
+            with self.subTest(extra=extra, pauses=pauses):
+                result = list(rows([line, *extra], {}, pauses))
+                self.assertEqual([row["gap"] for row in result], gaps)
+                self.assertEqual(
+                    [i for i, row in enumerate(result) if row.get("scene_after")],
+                    scenes,
+                )
+
+    def test_preview(self):
+        import subprocess
+        import sys
+
+        gaps = [
+            [100, 220, 0], [220, 0], [100, 100, 0], [220, 100, 0],
+            [100, 220, 220, 0], [0], [0], [0],
+        ]
+        expected = []
+        sections = []
+        for n, ((line, texts), pauses) in enumerate(zip(CASES, gaps, strict=True), 1):
+            sections.append(f"<section><p>{line}</p></section>")
+            for i, (text, ms) in enumerate(zip(texts, pauses, strict=True)):
+                expected.append(f"[{n}-{i}] {text}  [{ms} мс]")
+        with tempfile.TemporaryDirectory() as tmp:
+            book = Path(tmp) / "dialogue.fb2"
+            book.write_text(
+                "<FictionBook><body>" + "".join(sections) + "</body></FictionBook>",
+                encoding="utf8",
+            )
+            output = subprocess.check_output(
+                [sys.executable, "-X", "utf8", neural.__file__, "preview", str(book)],
+                encoding="utf8",
+            )
+        self.assertEqual(output.splitlines(), expected)

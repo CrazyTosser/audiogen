@@ -10,7 +10,7 @@ from num2words import num2words
 from pymorphy3 import MorphAnalyzer
 from razdel import sentenize
 
-from audiogen import compact, is_scene, plain
+from audiogen import Title, compact, is_scene, plain
 from studio_app import settings, store
 
 FRAGMENT_LIMIT = 240
@@ -313,9 +313,43 @@ def content(text, rules):
     return line if compact(line) else ""
 
 
-def _chunks(line, limit):
+def _speech_parts(text):
+    """Отделить ремарки внутри абзаца, сохранив тире перед репликами."""
+    if not text.startswith(("—", "–", "- ")):
+        yield text, False
+        return
+
+    start = 0
+    speech = True
+    for match in re.finditer(r" [—–-] (?=.)", text):
+        end = match.start()
+        before, after = text[end - 1], text[match.end()]
+        if speech:
+            if before not in ",?!…" or not after.islower():
+                continue
+        elif before not in ",.:?!…" or not after.isalpha():
+            continue
+        part = text[start:end]
+        if not any(c.isalnum() for c in part):
+            continue
+        yield part, speech
+        start = match.end() if speech else end + 1
+        speech = not speech
+    yield text[start:], speech
+
+
+def _chunks(line, limit, *, dialogue=False):
+    text = normalize(line)
+    if dialogue:
+        for part, speech in _speech_parts(text):
+            yield from _chunk_part(part, limit, speech)
+    else:
+        yield from _chunk_part(text, limit, False)
+
+
+def _chunk_part(part, limit, speech):
     current = ""
-    for sentence in sentenize(normalize(line)):
+    for sentence in sentenize(part):
         text = sentence.text
         if current and len(current) + len(text) + 1 > limit:
             yield current
@@ -325,9 +359,15 @@ def _chunks(line, limit):
             breaks = [
                 m.start()
                 for m in re.finditer(r"(?<=[,;:—])\s|\s(?=— )", window)
-                if m.start() >= limit // 3
+                if m.start() >= limit // 3 and not (speech and m.start() == 1)
             ]
             cut = breaks[-1] if breaks else window.rfind(" ")
+            # Оставляем отдельное тире вместе со следующим словом.
+            if speech and cut > 0 and text[cut - 1] in "—–-":
+                if cut == 1:
+                    raise ValueError(f"Начало реплики длиннее лимита {limit}: {text[:40]}")
+                if text[cut - 2] == " ":
+                    cut -= 2
             if cut < 1:
                 raise ValueError(f"Слишком длинное слово: {text[:40]}")
             yield text[:cut]
@@ -356,7 +396,7 @@ def events(line, rules, limit=FRAGMENT_LIMIT, on_title=None):
     if block is None:
         yield None
     elif block:
-        for chunk in _chunks(block, limit):
+        for chunk in _chunks(block, limit, dialogue=not isinstance(line, Title)):
             if is_scene(chunk):
                 yield None
             else:

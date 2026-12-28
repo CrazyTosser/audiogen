@@ -1,4 +1,4 @@
-import { fragments, autoAccent, model, state, status, voiceLabel } from '../core.js'
+import { fragments, autoAccent, model, state, status, voiceLabel, builtinVoices, designedVoices, designed } from '../core.js'
 import { chooseTake, stopListening, listenContext, locked, generate } from '../editor.js'
 import { comparisonInputs, comparison, compareTakes, closeComparison } from '../comparison.js'
 import { pauseOtherPlayers } from '../playback.js'
@@ -92,13 +92,19 @@ export default {
           Голос фрагмента
           <select class="speaker" v-model="row.speaker" :disabled="locked(i)" @change="edit(row)">
             <option value="">Как в главе · {{voiceLabel(state.voice)}}</option>
-            <template v-for="name in model.voices" :key="name">
+            <template v-for="name in builtinVoices" :key="name">
               <option v-if="name!==state.voice || name===state.rows[i].speaker" :value="name">
                 {{voiceLabel(name)}}
               </option>
             </template>
+            <optgroup v-if="personal.length" label="Мои голоса">
+              <option v-for="name in personal" :key="name" :value="name">{{voiceLabel(name)}}</option>
+            </optgroup>
           </select>
         </label>
+        <small v-if="designed(row.speaker || model.voice) && !model.voiceDesign.base" role="alert">
+          Для новой озвучки установите модель Base.
+        </small>
         <label class="push">
           Пауза после, мс &nbsp;
           <input
@@ -124,7 +130,7 @@ export default {
           <button class="context-play" :disabled="locked(i)" @click="playContext('main')">Слушать в контексте</button>
         </template>
         <button class="cancel" :hidden="!!state.assembly||!locked(i)" @click="cancelJob(state.id,i)">Отменить</button>
-        <button v-if="!['Irina','Pavel'].includes(model.voice)" :disabled="locked(i)||stopping"
+        <button v-if="model.voiceDesign.enabled" :disabled="locked(i)||stopping"
                 @click="generate(i,undefined,model.takeCount)">Записать дубли ({{model.takeCount}})</button>
         <button class="gen" :disabled="locked(i)||stopping" @click="generate(i)">
           {{hasAudio(i)?'Переозвучить':'Озвучить'}}
@@ -171,7 +177,10 @@ export default {
     })
     const inputs = computed(() => comparisonInputs(model.state, model.drafts, props.i))
     return {
-      voiceLabel, inputs, compareTakes, closeComparison,
+      voiceLabel, builtinVoices, designed, inputs, compareTakes, closeComparison,
+      personal: computed(() => designedVoices.value.filter(
+        id => id !== model.state.voice || id === model.state.rows[props.i].speaker,
+      )),
       result: computed(() => comparison.value?.index === props.i ? comparison.value : null),
       blocked: computed(() => {
         if (model.state.active || model.batches?.[model.state.id] || model.clearing)
