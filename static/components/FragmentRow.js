@@ -85,7 +85,7 @@ export default {
             <button :disabled="!!structureBlocked" @click="insertAt(i,'before')">Вставить выше</button>
             <button class="insert-after" :disabled="!!structureBlocked" @click="insertAt(i,'after')">Вставить ниже</button>
             <button :disabled="!!structureBlocked" @click="applyStructure({kind:'duplicate', indices:[i]})">Дублировать</button>
-            <button class="cancel" :disabled="!!structureBlocked || model.drafts.length===1"
+            <button class="delete-row" :disabled="!!structureBlocked || model.drafts.length===1"
                     @click="applyStructure({kind:'delete', indices:[i]})">Удалить фрагмент</button>
           </div>
         </details>

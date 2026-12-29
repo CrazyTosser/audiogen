@@ -96,6 +96,9 @@ async function compact() {
   split()
   await waitFor(() => !model.busy && model.error, 'Конфликт версий')
   check(model.dirty && field(0).value === 'Правка в устаревшей вкладке', 'Черновик сохранён')
+  byId('exportProject').click()
+  await waitFor(() => byId('projectError')?.textContent && !model.busy, 'Ошибка сохранения перед экспортом')
+  check(!byId('prepareArchive'), 'После ошибки сохранения выгрузка недоступна')
   window.fetch = original
   finish('Studio UI passed')
 }

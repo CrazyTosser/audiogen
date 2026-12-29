@@ -61,11 +61,17 @@ export default {
   `,
   setup() {
     const toolbar = ref(null)
+    let frame
     const observer = new ResizeObserver(() => {
-      document.documentElement.style.setProperty('--toolbar-height', toolbar.value.offsetHeight + 'px')
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        if (toolbar.value)
+          document.documentElement.style.setProperty('--toolbar-height', toolbar.value.offsetHeight + 'px')
+      })
     })
     onMounted(() => observer.observe(toolbar.value))
     onUnmounted(() => {
+      cancelAnimationFrame(frame)
       observer.disconnect()
       document.documentElement.style.removeProperty('--toolbar-height')
     })

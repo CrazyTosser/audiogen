@@ -25,7 +25,7 @@ export default {
                     @click="upload">Импортировать под новым именем</button>
           </template>
         </template>
-        <template v-else-if="form.mode==='export' || form.preview">
+        <template v-else-if="(form.mode==='export' && form.ready) || form.preview">
           <template v-if="form.preview">
             <p>Будут удалены все версии книги по голосам, ручные правки, словари книги,
               записи, дубли, сборки, копии, кеш и история. Общие словари и голоса сохранятся.</p>
@@ -81,12 +81,13 @@ export default {
       if (mode === 'import') return picker.value.click()
       if (model.dirty && !confirm('Сохранить текущие правки перед операцией с проектом?')) return
       Object.assign(form, { mode, book: mode === 'upload' ? file.name : model.book,
-        preview: null, receipt: null, saved: false, keep: true, deleteFb2: false,
+        ready: false, preview: null, receipt: null, saved: false, keep: true, deleteFb2: false,
         conflict: '', name: '', error: '', pending: '' })
       if (mode === 'upload') form.mode = 'import'
       dialog.value.showModal()
       await run('Подготовка проекта…', async () => {
         await save()
+        form.ready = true
         if (mode === 'remove') form.preview = await api('project-preview', { book: form.book })
         if (mode === 'upload') await acceptImport()
       })
