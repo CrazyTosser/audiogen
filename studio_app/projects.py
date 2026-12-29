@@ -46,8 +46,10 @@ def compiled_available(folder, state):
     return not state.get("assembly_stale") and (folder / "chapter.wav").is_file()
 
 
-def audio_impact(folder, old, proposed):
+def audio_impact(folder, old, proposed, *, structural=False):
     """Plan a change without touching audio, take manifests or the saved project."""
+    from . import history
+
     rows = [row.copy() for row in proposed["rows"]]
     state = dict(proposed, rows=rows)
     replaced = set(state.pop("_replaced_slots", ()))
@@ -56,6 +58,7 @@ def audio_impact(folder, old, proposed):
 
     # Never recycle a slot with an old WAV, pending takes or a saved checkpoint.
     reserved = set(previous)
+    reserved.update(history.reserved_slots(folder))
     reserved.update(row.get("slot", i) for i, row in enumerate(old.get("checkpoint", [])))
     for path in [*folder.glob("*.wav"), *manifests]:
         match = re.match(r"([0-9]+)-", path.name)
@@ -66,10 +69,11 @@ def audio_impact(folder, old, proposed):
     changed = []
     for row in rows:
         prior = previous.get(row.get("slot"))
-        if prior is None:
-            row.pop("speaker", None)
-        elif prior.get("speaker"):
-            row["speaker"] = prior["speaker"]
+        if not structural:
+            if prior is None:
+                row.pop("speaker", None)
+            elif prior.get("speaker"):
+                row["speaker"] = prior["speaker"]
         if prior is None or any(prior.get(k) != row.get(k) for k in ("text", "spoken")):
             changed.append(row)
     if changed:

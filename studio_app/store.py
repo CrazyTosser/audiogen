@@ -282,14 +282,17 @@ def exists(path):
         )
 
 
-def put_many(entries, *, root=None):
+def put_many(entries, *, root=None, remove=()):
     root = _root(root)
+    removed = [(_key(root, path),) for path in remove]
     values = [
         (_key(root, path), json.dumps(value, ensure_ascii=False))
         for path, value in entries.items()
     ]
     with _transaction(root, True) as db:
         for schema in ("main", "mirror"):
+            if removed:
+                db.executemany(f"DELETE FROM {schema}.documents WHERE key=?", removed)
             db.executemany(
                 f"INSERT OR REPLACE INTO {schema}.documents VALUES (?,?)", values
             )
