@@ -313,6 +313,35 @@ async function run() {
   const tick = Vue.nextTick
   const rows = () => document.querySelectorAll('article')
   check(rows().length === 2, 'Demo chapter')
+  const search = get('fragmentSearch')
+  check(search && document.querySelectorAll('.filters button').length === 4, 'Фильтры и поиск главы')
+  const keypress = (target, key, props) => target.dispatchEvent(
+    new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...props }))
+  const firstText = rows()[0].querySelector('textarea')
+  firstText.focus()
+  check(rows()[0].querySelector('.accent').getClientRects().length, 'Редактор активной строки')
+  keypress(firstText, 'ArrowDown', { altKey: true })
+  await tick()
+  check(document.activeElement === rows()[1].querySelector('textarea'), 'Следующий фрагмент')
+  keypress(document.activeElement, 'f', { ctrlKey: true })
+  check(document.activeElement === search, 'Фокус поиска')
+  rows()[0].querySelector('.pick').click()
+  search.value = '№002'
+  search.dispatchEvent(new Event('input'))
+  await tick()
+  check(rows().length === 1 && rows()[0].querySelector('.num').textContent.includes('002') &&
+    !model.drafts[0].picked, 'Поиск по номеру и сброс выбора')
+  search.value = 'город'
+  search.dispatchEvent(new Event('input'))
+  await tick()
+  check(rows().length === 1 && rows()[0].querySelector('.num').textContent.includes('002'), 'Поиск по тексту')
+  search.value = ''
+  search.dispatchEvent(new Event('input'))
+  get('filter-failed').click()
+  await tick()
+  check(!rows().length, 'Фильтр ошибок')
+  get('filter-all').click()
+  await tick()
   for (const [menu, actions] of [
     ['bookMenu', ['renorm', 'batch', 'add']],
     ['chapterMenu', ['clearAudio', 'restore']],
@@ -380,6 +409,7 @@ async function run() {
   await tick()
   await tick()
   check(get('batchDialog').open, 'Batch dialog')
+  check(keypress(get('batchDialog'), 'f', { ctrlKey: true }), 'Не перехватывать поиск в диалоге')
   check(!get('wholeBook') && get('selectedChapters').textContent.trim() === 'Озвучить выбранные (1)',
     'Один запуск выбранных глав')
   check(footer.getBoundingClientRect().left === 0, 'Sidebar closed')
@@ -518,6 +548,10 @@ async function run() {
   get('merge').click()
   await idle()
   check(rows().length === 1, 'Merge')
+  window.confirm = text => !text.includes('Будет удалена история')
+  get('restore').click()
+  await idle()
+  check(rows().length === 1 && model.state.undoDepth === 1, 'Отмена сброса истории')
   window.confirm = () => true
   get('restore').click()
   await idle()

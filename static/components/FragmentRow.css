@@ -2,8 +2,29 @@
   background: white;
   border: 1px solid #dce1db;
   border-radius: 14px;
-  margin: 15px 0;
-  padding: 16px 20px;
+  margin: 8px 0;
+  padding: 9px 14px;
+  scroll-margin-bottom: var(--toolbar-height, 90px);
+}
+.fragment-row .line {
+  gap: 7px;
+}
+.fragment-row:not(:focus-within) .secondary-edit {
+  display: none;
+}
+.fragment-row button,
+.fragment-row input,
+.fragment-row select {
+  padding: 6px 9px;
+}
+.fragment-row .takes summary {
+  color: #17604d;
+  cursor: pointer;
+  padding: 8px 0;
+}
+.fragment-row .takes[open] {
+  border-top: 1px solid #dce1db;
+  margin-top: 8px;
 }
 .fragment-row:focus-within {
   border-color: #40816c;
@@ -15,17 +36,18 @@
   background: #fafbf8;
   border: 1px solid #e6ebe4;
   border-radius: 8px;
-  padding: 12px;
-  font: 21px/1.5 Georgia;
+  padding: 6px 9px;
+  font: 19px/1.4 Georgia;
   color: #222;
   resize: vertical;
-  margin: 12px 0;
+  margin: 6px 0;
+  scroll-margin-block: 80px calc(var(--toolbar-height, 90px) + 10px);
 }
 .fragment-row input[type="number"] {
   width: 90px;
 }
 .fragment-row .speaker {
-  width: 280px;
+  width: 265px;
   max-width: 100%;
 }
 .fragment-row audio {

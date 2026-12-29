@@ -32,9 +32,9 @@ export function initPlayback(chosen) {
       ? chosen.value.map((i) => ({ index: i }))
       : contextTracks(index, src)
     return entries.map(({ index: i, src, name }, n) => {
-      const { card, player } = fragments.get(i)
+      const { card, player } = fragments.get(i) || {}
       const gap = n === entries.length - 1 ? 0 : model.drafts[i].gap
-      const url = src || (!player.hidden && player.src)
+      const url = src || (player && !player.hidden && player.src)
       if (!url || ['running', 'queued'].includes(model.state.jobs?.[i]))
         throw Error('Нет готовой записи № ' + (i + 1) + '.')
       if (!Number.isInteger(gap) || gap < 0 || gap > 10000) throw Error('Проверьте паузу у № ' + (i + 1))
@@ -80,8 +80,8 @@ export function initPlayback(chosen) {
       if (p.current !== track.card) {
         p.current = track.card
         model.playing = track.number - 1
-        const rect = p.current.getBoundingClientRect()
-        if (rect.top < 0 || rect.bottom > document.querySelector('footer').getBoundingClientRect().top)
+        const rect = p.current?.getBoundingClientRect()
+        if (rect && (rect.top < 0 || rect.bottom > document.querySelector('footer').getBoundingClientRect().top))
           p.current.scrollIntoView({ block: 'center', behavior: 'smooth' })
       }
       const phase =

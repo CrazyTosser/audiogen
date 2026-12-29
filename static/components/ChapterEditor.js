@@ -1,6 +1,9 @@
 import { computed, ref } from '../vue.js'
-import { model, state, designed } from '../core.js'
-import { clearAudio, ready, restore } from '../editor.js'
+import { model, state, designed, useEvent } from '../core.js'
+import {
+  clearAudio, ready, restore, visible, filters, clearSelection, showAll, focusRow, checkpoint,
+  generate, locked,
+} from '../editor.js'
 import FragmentRow from './FragmentRow.js'
 
 export default {
@@ -69,12 +72,28 @@ export default {
       <small>· До 4 соседних фрагментов одним дублем. Проверьте разделение на слух.</small>
     </p>
     </details>
+    <div class="line fragment-tools" v-if="state">
+      <input id="fragmentSearch" ref="search" type="search" v-model="model.query"
+             placeholder="Текст или № фрагмента" aria-label="Поиск по главе" />
+      <div class="filters" role="group" aria-label="Фильтр фрагментов">
+        <button v-for="f in filters" :key="f.id" :id="'filter-'+f.id"
+                :aria-pressed="model.filter===f.id" @click="model.filter=f.id">
+          {{f.label}} ({{f.indices.length}})
+        </button>
+      </div>
+      <button @click="jump('failed')" :disabled="!filters[2].indices.length">Следующая ошибка ↓</button>
+      <button @click="jump('missing')" :disabled="!filters[1].indices.length">Без записи ↓</button>
+    </div>
+    <p v-if="state && !visible.length" role="status">Нет подходящих фрагментов.
+      <button @click="showAll">Показать все</button>
+    </p>
     <div id="list" @contextmenu="$emit('contextmenu',$event)">
       <fragment-row
-        v-for="(row,i) in model.drafts"
-        :key="state.id+'-'+i"
-        :row="row"
+        v-for="i in visible"
+        :key="state.id+'-'+(state.rows[i].slot ?? i)"
+        :row="model.drafts[i]"
         :i="i"
+        @word="$emit('contextmenu',$event)"
       ></fragment-row>
     </div>
   `,
@@ -82,6 +101,34 @@ export default {
   components: { FragmentRow },
   setup(_, { expose }) {
     const settings = ref(null)
+    const search = ref(null)
+    function jump(id) {
+      const { indices } = filters.value.find(f => f.id === id)
+      showAll()
+      focusRow(indices.find(i => i > model.currentRow) ?? indices[0])
+    }
+    useEvent(document, 'keydown', e => {
+      if (!state.value || model.busy || e.defaultPrevented || e.isComposing ||
+          document.querySelector('dialog[open], .action-menu[open]') ||
+          e.target.closest('#lex, #wordMenu, #panel')) return
+      const key = e.key.toLowerCase()
+      const index = model.currentRow
+      const inRow = e.target.closest('.fragment-row')
+      if (e.ctrlKey && !e.shiftKey && (key === 's' || key === 'ы')) {
+        if (!model.drafts.every((_, i) => locked(i))) checkpoint()
+      } else if (e.ctrlKey && (key === 'f' || key === 'а') && e.target.closest('#main, footer')) {
+        search.value.focus()
+        search.value.select()
+      } else if (e.ctrlKey && !e.shiftKey && key === 'enter' && inRow) {
+        if (!locked(index)) generate(index)
+      } else if (e.altKey && inRow && ['arrowup', 'arrowdown'].includes(key)) {
+        const next = visible.value.indexOf(index) + (key === 'arrowup' ? -1 : 1)
+        if (visible.value[next] !== undefined) focusRow(visible.value[next])
+      } else if (key === 'escape') {
+        clearSelection()
+      } else return
+      e.preventDefault()
+    })
     expose({ showSettings() {
       settings.value.open = true
       settings.value.querySelector('summary').focus()
@@ -90,7 +137,7 @@ export default {
     const voices = computed(() => model.drafts.length
       ? model.drafts.map(row => row.speaker || model.voice) : [model.voice])
     return {
-      model, state, ready, clearAudio, restore, settings,
+      model, state, ready, clearAudio, restore, settings, search, filters, visible, showAll, jump,
       profiles: { stable: 'Стабильная', narrator: 'Дикторская', expressive: 'Художественная' },
       hasDesigned: computed(() => voices.value.some(designed)),
       onlyDesigned: computed(() => voices.value.every(designed)),

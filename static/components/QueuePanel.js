@@ -205,6 +205,8 @@ export default {
         const message = await loadBook(selection)
         if (!model.books.includes(batch.book)) model.books.push(batch.book)
         if (index === undefined || batch.chapter !== selection.chapter) return message
+        model.filter = 'all'
+        model.query = ''
         await nextTick()
         fragments.get(index)?.card.scrollIntoView({ block: 'center' })
       })

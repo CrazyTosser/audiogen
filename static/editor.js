@@ -1,8 +1,53 @@
-import { fragments, titles, state, model, api, task, book, chapter, voice, voiceLabel } from './core.js'
+import { fragments, titles, state, model, api, confirmedChange, task, book, chapter, voice, voiceLabel } from './core.js'
 import { initPlayback } from './playback.js'
-import { computed, nextTick } from './vue.js'
+import { computed, nextTick, watch } from './vue.js'
 
-export const ready = computed(() => state.value?.rows.filter((r) => r.audio).length || 0)
+const fold = text => text.replace(/\u0301/g, '').toLocaleLowerCase('ru')
+export function visibleIndices(rows, filter, query) {
+  const q = fold(query.trim())
+  const number = q.match(/^№?\s*(\d+)$/)
+  return rows.flatMap((row, i) => {
+    if (filter === 'failed' && row.job !== 'failed') return []
+    if (filter === 'missing' && row.audio) return []
+    if (filter === 'takes' && !row.takes?.length) return []
+    if (number ? i + 1 !== +number[1] : q && !fold(row.text).includes(q)) return []
+    return [i]
+  })
+}
+const searchable = computed(() => model.drafts.map((draft, i) => {
+  const row = model.state.rows[i]
+  return { text: draft.text, job: model.state.jobs?.[i], takes: row.takes,
+    audio: row.audio && draft.text === row.text && draft.speaker === (row.speaker || '') }
+}))
+export const ready = computed(() => searchable.value.filter(row => row.audio).length)
+export const filters = computed(() => Object.entries({
+  all: 'Все', missing: 'Без озвучки', failed: 'Ошибки', takes: 'Дубли',
+}).map(([id, label]) => ({ id, label, indices: visibleIndices(searchable.value, id, '') })))
+export const visible = computed(() => visibleIndices(searchable.value, model.filter, model.query))
+export function clearSelection() {
+  stopListening()
+  for (const row of model.drafts) row.picked = false
+}
+watch(() => [model.filter, model.query], clearSelection)
+watch(visible, indices => {
+  const shown = new Set(indices)
+  model.drafts.forEach((row, i) => {
+    if (!shown.has(i)) row.picked = false
+  })
+})
+export function showAll() {
+  model.filter = 'all'
+  model.query = ''
+}
+export async function focusRow(index) {
+  await nextTick()
+  const target = fragments.get(index)
+  if (!target) return
+  model.currentRow = index
+  const input = target.text.disabled ? target.card : target.text
+  input.focus({ preventScroll: true })
+  input.scrollIntoView({ block: 'center' })
+}
 
 export function stopListening() {
   playback.stopListening()
@@ -24,6 +69,10 @@ export function locked(i) {
 }
 function draw(s) {
   stopListening()
+  if (s.id !== model.state?.id) {
+    showAll()
+    model.currentRow = -1
+  }
   model.state = s
   model.heading = titles.value[s.chapter - 1]
   model.drafts = s.rows.map((r) => ({
@@ -55,7 +104,7 @@ async function save(merge, checkpoint = false) {
     return
   }
   const rows = model.drafts.map(({ speaker, text, gap }) => ({ speaker, text, gap }))
-  draw(await api('save', { id: model.state.id, version: model.state.version, rows, merge, checkpoint }))
+  draw(await confirmedChange('save', { id: model.state.id, version: model.state.version, rows, merge, checkpoint }))
 }
 async function openChapter() {
   draw(await api('open', { book: book.value, chapter: +chapter.value, voice: voice.value }))
@@ -110,7 +159,7 @@ export function clearAudio() {
         player.pause()
         player.load()
       }
-      draw(await api('clear-audio', { id: model.state.id, version: model.state.version }))
+      draw(await confirmedChange('clear-audio', { id: model.state.id, version: model.state.version }))
     } finally {
       model.clearing = false
     }
@@ -120,7 +169,7 @@ export function clearAudio() {
 export function restore() {
   if (confirm('Заменить текущий текст, паузы и разбиение последней сохранённой копией главы?'))
     task('Восстановление…', async () => {
-      draw(await api('restore', { id: model.state.id, version: model.state.version }))
+      draw(await confirmedChange('restore', { id: model.state.id, version: model.state.version }))
       return 'Глава восстановлена'
     })
 }

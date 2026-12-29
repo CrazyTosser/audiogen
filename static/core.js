@@ -23,6 +23,9 @@ export const model = reactive({
   busy: false,
   selection: null,
   drafts: [],
+  filter: 'all',
+  query: '',
+  currentRow: -1,
   voices: [],
   voiceLabels: {},
   voiceKinds: {},
@@ -71,6 +74,17 @@ export async function api(action, data = {}) {
   const json = await res.json()
   if (!res.ok) throw Object.assign(Error(json), { status: res.status })
   return json
+}
+export async function confirmedChange(action, data) {
+  try {
+    return await api(action, data)
+  } catch (error) {
+    const flag = /Более поздние правки/i.test(error.message) ? 'confirmed' :
+      /не хватает места в истории|Будет удалена история/i.test(error.message) ? 'allowLoss' : null
+    if (!flag || data[flag]) throw error
+    if (!confirm(error.message)) throw Error('Действие отменено.')
+    return confirmedChange(action, { ...data, [flag]: true })
+  }
 }
 export function status(text, error = false) {
   model.message = text

@@ -31,3 +31,23 @@
 #continuous {
   width: auto;
 }
+.fragment-tools, .filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.fragment-tools {
+  margin: 8px 0;
+}
+.fragment-tools input {
+  flex: 1 1 200px;
+  min-width: 150px;
+}
+.fragment-tools button {
+  font-size: 13px;
+  padding: 8px;
+}
+.filters [aria-pressed=true] {
+  color: white;
+  background: #17604d;
+}

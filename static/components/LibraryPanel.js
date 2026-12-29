@@ -1,4 +1,4 @@
-import { model, voiceLabel, builtinVoices, designedVoices, api, task, titles, book, chapter, voice } from '../core.js'
+import { model, voiceLabel, builtinVoices, designedVoices, api, confirmedChange, task, titles, book, chapter, voice } from '../core.js'
 import { draw, save, openChapter } from '../editor.js'
 import { nextTick, ref, reactive } from '../vue.js'
 import { chapterList, loadBook } from '../library.js'
@@ -191,7 +191,7 @@ export default {
         const result =
           mode === 'existing'
             ? await api('open', { book: book.value, chapter: +chapter.value, voice: next })
-            : await api('switch', {
+            : await confirmedChange('switch', {
                 id: target.id,
                 version: target.version,
                 sourceVoice: model.state.voice,

@@ -3,7 +3,7 @@ import { chooseTake, stopListening, listenContext, locked, generate } from '../e
 import { comparisonInputs, comparison, compareTakes, closeComparison } from '../comparison.js'
 import { pauseOtherPlayers } from '../playback.js'
 import { cancelJob } from '../queue.js'
-import { computed, ref, onMounted, onUnmounted } from '../vue.js'
+import { computed, ref, onMounted, onUnmounted, watch } from '../vue.js'
 
 function edit(row, input) {
   stopListening()
@@ -52,7 +52,8 @@ const labels = {
 export default {
   name: 'FragmentRow',
   template: /* html */ `
-    <article class="fragment-row" ref="card" :class="{playing:model.playing===i}" :data-job="state.jobs?.[i]">
+    <article class="fragment-row" ref="card" tabindex="-1" @focusin="model.currentRow=i"
+             :class="{playing:model.playing===i}" :data-job="state.jobs?.[i]">
       <div class="line">
         <input
           class="pick"
@@ -65,8 +66,9 @@ export default {
         />
         <span class="num">№ {{String(i+1).padStart(3,'0')}}</span>
         <small class="push">{{ rowLabel }}</small>
+        <button class="secondary-edit" :disabled="locked(i)" @click="word" title="Выделите слово в тексте">В словарь</button>
         <button
-          class="accent"
+          class="accent secondary-edit"
           :disabled="locked(i)"
           @click="accent(row,text)"
           title="Поставьте курсор после ударной гласной. Повторное нажатие снимает знак."
@@ -130,7 +132,7 @@ export default {
           <button class="context-play" :disabled="locked(i)" @click="playContext('main')">Слушать в контексте</button>
         </template>
         <button class="cancel" :hidden="!!state.assembly||!locked(i)" @click="cancelJob(state.id,i)">Отменить</button>
-        <button v-if="model.voiceDesign.enabled" :disabled="locked(i)||stopping"
+        <button v-if="model.voiceDesign.enabled" class="secondary-edit" :disabled="locked(i)||stopping"
                 @click="generate(i,undefined,model.takeCount)">Записать дубли ({{model.takeCount}})</button>
         <button class="gen" :disabled="locked(i)||stopping" @click="generate(i)">
           {{hasAudio(i)?'Переозвучить':'Озвучить'}}
@@ -139,7 +141,9 @@ export default {
       <small v-if="state.rows[i].takes?.length && (row.text!==state.rows[i].text || row.speaker!==(state.rows[i].speaker||''))">
         Текст или голос изменён. Сохраните правки и запишите новые дубли для сравнения.
       </small>
-      <section v-else-if="state.rows[i].takes?.length">
+      <details class="takes" v-else-if="state.rows[i].takes?.length">
+        <summary>{{hasAudio(i) ? 'Дубли' : 'Выбрать дубль'}} ({{state.rows[i].takes.length}})</summary>
+      <section>
         <strong v-if="!hasAudio(i)">Выберите дубль для фрагмента №{{i+1}}</strong>
         <div class="line comparison-controls">
           <button class="compare-takes" :disabled="!!blocked || result?.loading" @click="compareTakes(i)">
@@ -159,10 +163,12 @@ export default {
           <button :disabled="state.active" @click="chooseTake(i,take)">Выбрать дубль {{n+1}}</button>
         </div>
       </section>
+      </details>
     </article>
   `,
   props: { row: Object, i: Number },
-  setup(props) {
+  emits: ['word'],
+  setup(props, { emit }) {
     const card = ref(null),
       text = ref(null),
       player = ref(null)
@@ -170,6 +176,10 @@ export default {
     onMounted(() => {
       elements = { card: card.value, text: text.value, player: player.value }
       fragments.set(props.i, elements)
+    })
+    watch(() => props.i, (index, previous) => {
+      if (fragments.get(previous) === elements) fragments.delete(previous)
+      fragments.set(index, elements)
     })
     onUnmounted(() => {
       if (comparison.value?.index === props.i) closeComparison()
@@ -198,6 +208,13 @@ export default {
       state,
       stopping: computed(() => model.batches?.[model.state.id]?.cancelled),
       edit,
+      word() {
+        if (text.value.selectionStart === text.value.selectionEnd) {
+          text.value.focus()
+          return status('Выделите слово в тексте фрагмента.', true)
+        }
+        emit('word', { target: text.value, preventDefault() {} })
+      },
       stopListening,
       accent,
       locked,
