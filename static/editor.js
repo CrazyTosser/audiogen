@@ -88,16 +88,6 @@ function draw(s) {
     localStorage.setItem('audiogen.selection', JSON.stringify(model.selection))
   } catch {}
 }
-export function mergeRows() {
-  task('Объединение…', async () => {
-    const ids = chosen.value
-    await save(ids)
-    await nextTick()
-    const editor = fragments.get(ids[0]).text
-    editor.focus()
-    editor.scrollIntoView({ block: 'center' })
-  })
-}
 async function save(merge, checkpoint = false) {
   if (!model.dirty && !merge) {
     if (checkpoint) draw(await api('checkpoint', { id: model.state.id, version: model.state.version }))

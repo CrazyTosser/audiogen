@@ -1,7 +1,8 @@
 import { model, state } from '../core.js'
 import {
-  ready, locked, chosen, adjacent, listen, pauseListening, stopListening, generate, mergeRows, checkpoint,
+  ready, locked, chosen, adjacent, listen, pauseListening, stopListening, generate, checkpoint,
 } from '../editor.js'
+import { structureBlocked, applyStructure } from '../structure.js'
 import { cancelJob } from '../queue.js'
 import { computed, ref, onMounted, onUnmounted } from '../vue.js'
 
@@ -11,7 +12,17 @@ export default {
     <footer class="line editor-controls" ref="toolbar">
       <span id="msg" class="push" role="status" :class="{error:model.error}">
         {{model.message}}
+        <small v-if="state?.historyNotice && state.historyNotice !== model.message">{{state.historyNotice}}</small>
       </span>
+      <template v-if="state">
+        <button id="undo" :disabled="!!structureBlocked || !state.undoDepth" :title="structureBlocked || 'Ctrl+Z'"
+                @click="applyStructure({kind:'undo'})">Отмена ({{state.undoDepth || 0}})</button>
+        <button id="redo" :disabled="!!structureBlocked || !state.redoDepth" :title="structureBlocked || 'Ctrl+Y'"
+                @click="applyStructure({kind:'redo'})">Повтор ({{state.redoDepth || 0}})</button>
+        <button id="deleteChosen" class="cancel" v-if="chosen.length"
+                :disabled="!!structureBlocked || chosen.length===model.drafts.length"
+                @click="applyStructure({kind:'delete', indices:chosen})">Удалить ({{chosen.length}})</button>
+      </template>
       <button id="listen" :hidden="chosen.length<2" @click="listen">
         ▶ Прослушать подряд ({{chosen.length}})
       </button>
@@ -36,8 +47,8 @@ export default {
       <button
         id="merge"
         :hidden="!chosen.length||state?.active"
-        :disabled="!adjacent"
-        @click="mergeRows"
+        :disabled="!adjacent || !!structureBlocked"
+        @click="applyStructure({kind:'merge', indices:chosen})"
       >
         {{adjacent?'Объединить ('+chosen.length+')':'Выберите соседние фрагменты'}}
       </button>
@@ -79,7 +90,7 @@ export default {
       pauseListening,
       stopListening,
       generate,
-      mergeRows,
+      applyStructure, structureBlocked,
       checkpoint,
       cancelJob,
     }

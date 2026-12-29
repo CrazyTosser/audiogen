@@ -34,7 +34,9 @@ class SceneEditing(QueueCase):
         self.assertTrue(saved["rows"][1]["scene_after"])
         before = api.dispatch("save", dict(saved, merge=[0, 1]))
         self.assertTrue(before["rows"][0]["scene_after"])
-        restored = api.dispatch("restore", before)
+        with self.assertRaisesRegex(ValueError, "история"):
+            api.dispatch("restore", before)
+        restored = api.dispatch("restore", dict(before, allowLoss=True))
         self.assertTrue(restored["rows"][1]["scene_after"])
         across = api.dispatch("save", dict(restored, merge=[1, 2]))
         self.assertNotIn("scene_after", across["rows"][1])
