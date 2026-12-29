@@ -2,7 +2,7 @@ import io
 from hashlib import sha256
 
 import neural
-from . import runtime, structure
+from . import history, projects, queue_store, runtime, structure
 from . import settings, store, voice_design
 from .lexicon import apply_accents, edit_accent
 from .library import SCENE_TITLE, books, normalized_rows, prepared
@@ -118,7 +118,35 @@ def chapter_list(book, voice):
     return titles if voice is None else dict(titles=titles, disabled=disabled)
 
 
+def _checkpoint(state):
+    state["checkpoint"] = state["rows"]
+    state["_checkpoint_base"] = state.get("normalization")
+    state["_checkpoint_layout"] = _layout(state)
+
+
+def _layout(state):
+    return {k: state[k] for k in ("deletedOrigins", "_manual_layout") if k in state}
+
+
+def _reset_history(folder, state):
+    store.put_many({folder / "state.json": state}, remove=[folder / "history.json"])
+    history.collect()
+
+
+def _structure(folder, state, command, allow_loss, checkpoint=False):
+    proposed = structure.edit_state(state, command)
+    after = projects.audio_impact(folder, state, proposed, structural=True)["state"]
+    if checkpoint:
+        _checkpoint(after)
+    result = history.commit(folder, state, after, allow_loss=allow_loss)
+    runtime.errors.pop(folder.name, None)
+    return view(folder, result)
+
+
 def dispatch(action, data):
+    if action.startswith("project-"):
+        from . import transfer_api
+        return transfer_api.dispatch(action, data)
     if action.startswith("renorm-"):
         from .renormalization import dispatch as renormalize
 
@@ -155,7 +183,29 @@ def dispatch(action, data):
     with runtime.lock:
         if action == "cancel":
             return cancel(key, data)
+        history.finish_pending(folder)
         state = load(folder)
+        structural = action in ("structure", "undo", "redo") or (action == "save" and "merge" in data)
+        reset = action in ("restore", "switch", "clear-audio")
+        allow_loss = data.get("allowLoss") is True
+        if structural or reset:
+            if (key in runtime.busy or key in runtime.pending_runs or key in runtime.batches
+                    or ((settings.OUT / "queue.sqlite").is_file()
+                        and folder in queue_store.folders(settings.OUT))):
+                raise ValueError("Глава в очереди, озвучивается или собирается.")
+            if type(data.get("version")) is not int or data["version"] != state["version"]:
+                raise ValueError("Глава изменена. Обновите страницу.")
+            if reset and not allow_loss:
+                depths = history.summary(folder)
+                if depths["undoDepth"] or depths["redoDepth"]:
+                    raise ValueError("Будет удалена история правок главы. Продолжить?")
+        if action in ("undo", "redo"):
+            result = history.move(folder, action, data["version"],
+                                  confirmed=data.get("confirmed") is True, allow_loss=allow_loss)
+            runtime.errors.pop(key, None)
+            return view(folder, result)
+        if action == "structure":
+            return _structure(folder, state, data.get("command"), allow_loss)
         if (
             key in runtime.busy
             and (not runtime.pending_runs[key] or runtime.batches[key]["cancelled"])
@@ -183,18 +233,19 @@ def dispatch(action, data):
             clear_audio(folder)
             runtime.errors.pop(key, None)
             state["version"] += 1
-            save(folder, state)
+            _reset_history(folder, state)
             return view(folder, state)
         if action in ("restore", "switch", "checkpoint"):
             if action == "checkpoint":
-                state["checkpoint"] = rows
-                state["_checkpoint_base"] = state.get("normalization")
+                _checkpoint(state)
             else:
                 if key in runtime.busy:
                     raise ValueError(
                         "Этот голос сейчас озвучивает главу. Дождитесь завершения."
                     )
+                layout = {}
                 if action == "restore":
+                    layout = state.get("_checkpoint_layout", {})
                     if "checkpoint" not in state:
                         raise ValueError("Нет сохранённой копии.")
                     replacement = state["checkpoint"]
@@ -221,6 +272,7 @@ def dispatch(action, data):
                             raise ValueError(
                                 "Исходная глава изменилась. Откройте её заново."
                             )
+                        layout = _layout(source)
                         replacement = source["rows"]
                         base = source.get("normalization")
                     elif data["mode"] == "reset":
@@ -234,12 +286,14 @@ def dispatch(action, data):
                 if replacement != rows:
                     if action == "switch":
                         if "checkpoint" not in state:
-                            state["checkpoint"] = rows
-                            state["_checkpoint_base"] = state.get("normalization")
+                            _checkpoint(state)
                     state["rows"] = replacement
                     apply_accents(state)
                     (folder / "chapter.wav").unlink(missing_ok=True)
                     runtime.errors.pop(key, None)
+                for field in ("deletedOrigins", "_manual_layout"):
+                    state.pop(field, None)
+                state.update(layout)
                 if base:
                     state["normalization"] = base
                 else:
@@ -248,7 +302,10 @@ def dispatch(action, data):
             if key in runtime.busy:
                 runtime.batches[key]["version"] = state["version"]
                 notify_queue()
-            save(folder, state)
+            if reset:
+                _reset_history(folder, state)
+            else:
+                save(folder, state)
             return view(folder, state)
         occupied = {
             i
@@ -375,12 +432,12 @@ def dispatch(action, data):
                 )
             state["rows"] = updated
             if "merge" in data:
-                state = structure.edit_state(state, dict(kind="merge", indices=data["merge"]))
-                updated = state["rows"]
+                apply_accents(state)
+                return _structure(folder, state, dict(kind="merge", indices=data["merge"]),
+                                  allow_loss, data.get("checkpoint"))
             apply_accents(state)
             if data.get("checkpoint"):
-                state["checkpoint"] = updated
-                state["_checkpoint_base"] = state.get("normalization")
+                _checkpoint(state)
         elif action not in ("generate", "enqueue"):
             raise ValueError("Неизвестное действие")
         if key not in runtime.busy:

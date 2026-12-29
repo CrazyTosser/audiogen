@@ -77,12 +77,12 @@
 
 **Файлы и контракт** — api.py, projects.py, history.py, queue_manager.py, runtime.py. Тесты tests/test_structure_api.py (новый модуль).
 
-- [ ] test_locked_version отклоняет очередь, сборку, устаревшую вкладку и запоздалый результат. test_undo_redo проверяет независимый checkpoint, правки соседей, конфликт изменённой записи, повтор и новую ветвь
-- [ ] Выполнить `uv run python -m unittest tests.test_structure_api` по регламенту и подтвердить ожидаемый сбой нового сценария.
-- [ ] В dispatch добавить structure, undo, redo с id, version, command и подтверждением потерь, проверять под runtime.lock также ожидающие задания. Использовать edit_rows, projects.audio_impact и history.commit. Маршрут save с merge провести тем же путём. Вернуть projects.view с undoDepth, redoDepth, historyNotice.
-- [ ] Реализовать history.move(folder: Path, direction: str, version: int, *, confirmed=False) -> dict для undo/redo. Менять только затронутые строки, при конфликте запросить подтверждение и сохранить заменяемые данные для обратного шага. Сбросить повтор после новой операции. Пометить сборку устаревшей. Для restore, switch и очистки согласовать сброс несовместимых шагов до изменения.
-- [ ] Повторить `uv run python -m unittest tests.test_structure_api` по регламенту до OK без пропуска целевых сценариев.
-- [ ] Проверить изменения, провести ревью и зафиксировать этап «Серверные команды и защита версий».
+- [x] test_locked_version отклоняет очередь, сборку, устаревшую вкладку и запоздалый результат. test_undo_redo проверяет независимый checkpoint, правки соседей, конфликт изменённой записи, повтор и новую ветвь
+- [x] Выполнить `uv run python -m unittest tests.test_structure_api` по регламенту и подтвердить ожидаемый сбой нового сценария.
+- [x] В dispatch добавить structure, undo, redo с id, version, command и подтверждением потерь, проверять под runtime.lock также ожидающие задания. Использовать edit_rows, projects.audio_impact и history.commit. Маршрут save с merge провести тем же путём. Вернуть projects.view с undoDepth, redoDepth, historyNotice.
+- [x] Реализовать history.move(folder: Path, direction: str, version: int, *, confirmed=False) -> dict для undo/redo. Менять только затронутые строки, при конфликте запросить подтверждение и сохранить заменяемые данные для обратного шага. Сбросить повтор после новой операции. Пометить сборку устаревшей. Для restore, switch и очистки согласовать сброс несовместимых шагов до изменения.
+- [x] Повторить `uv run python -m unittest tests.test_structure_api` по регламенту до OK без пропуска целевых сценариев.
+- [x] Проверить изменения, провести ревью и зафиксировать этап «Серверные команды и защита версий».
 
 ### 5. Частичное применение нормализации
 

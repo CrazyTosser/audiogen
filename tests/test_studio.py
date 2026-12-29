@@ -718,6 +718,7 @@ class Editor(unittest.TestCase):
                     dict(
                         state,
                         mode=mode,
+                        allowLoss=True,
                         sourceVoice=source["voice"],
                         sourceVersion=source["version"],
                     ),

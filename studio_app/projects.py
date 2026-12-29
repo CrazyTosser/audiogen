@@ -136,6 +136,8 @@ def clear_audio(folder, slot=None, keep=None):
 
 
 def view(folder, state):
+    from . import history
+
     manifests = chapter_takes(folder)
     rows = [
         dict(
@@ -156,6 +158,7 @@ def view(folder, state):
     rules = dictionaries(state["book"])
     return dict(
         public,
+        **history.summary(folder),
         lexicons=rules,
         accents=list(rules["book"]["stress"].values()),
         saved="checkpoint" in state,
