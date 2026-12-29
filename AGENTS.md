@@ -17,7 +17,7 @@
 
 1. Подключись командой `ssh nvidea-stand`.
 2. В начале каждого нового SSH-сеанса выполни в PowerShell `cd G:\audiogen`. При выполнении разовых команд через SSH повторяй переход при каждом подключении.
-3. Перед проверками сравни `git status --short --untracked-files=all` локально и на стенде. Проверь содержимое целевых файлов и не перезаписывай независимые изменения на стенде.
+3. Перед проверками сравни состояние файлов локально и на стенде. В каждой копии с `.jj` используй `jj --no-pager status`, в остальных — `git status --short --untracked-files=all`. Проверь содержимое целевых файлов и не перезаписывай независимые изменения на стенде.
 4. Перенеси через `scp` только новые и изменённые файлы задачи в `G:\audiogen`, сохраняя относительные пути. Заранее создай недостающие каталоги. Предварительный коммит и пуш не требуются. Не копируй и не заменяй книги, модели, `.venv`, `output` и пользовательские данные.
 5. Сверь SHA-256 переданных файлов с локальными. После этого выполняй команды ниже из корня проекта на стенде.
 
@@ -42,3 +42,26 @@
 - Не используй git worktrees
 - Всегда используй subagents режим для параллельных задач
 - Этапы работы — brainstorming → спецификация → writing-plans → subagents → реализация → debugging → verification
+
+## Version control
+
+When a Jujutsu (.jj) repository is detected:
+
+- Перед операциями с репозиторием используй навык `jujutsu`.
+  Закреплённый источник — [danverbraganza/jujutsu-skill, файл jujutsu/SKILL.md](https://github.com/danverbraganza/jujutsu-skill/blob/85a8376a3a0d5cf16ecb9b0fb0f3f48a48ce62c2/jujutsu/SKILL.md).
+  SHA-256 исходного файла до адаптации заголовка — `22f51fb5e6f1f96b275e2350a5bb4e4e956e9534ff9f1f96ab6a59836d19a14e`.
+- Use `jj` as the primary VCS.
+- Use `jj status` instead of `git status`.
+- Use `jj diff` instead of `git diff`.
+- Use `jj log` instead of `git log`.
+- Never use `git add`, `git commit`, `git reset`,
+  `git checkout` or `git rebase`.
+- Remember that jj automatically tracks working
+  copy changes.
+- Use `jj new` to create a new change.
+- Use `jj describe` to describe a change.
+- Preserve existing user changes.
+- Do not push or rewrite published history
+  without explicit user approval.
+- Use Git only for read-only compatibility
+  operations when necessary.
