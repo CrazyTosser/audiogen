@@ -4,7 +4,86 @@ import { comparisonInputs, comparison, compareTakes, closeComparison } from '../
 import { pauseOtherPlayers } from '../playback.js'
 import { cancelJob } from '../queue.js'
 import { structureBlocked, applyStructure, insertAt } from '../structure.js'
-import { computed, ref, onMounted, onUnmounted, watch } from '../vue.js'
+import { computed, ref, nextTick, onMounted, onUnmounted, watch } from '../vue.js'
+
+// A textarea exposes offsets but no caret rectangle. Mirror its wrapping only
+// after the user stops editing, then discard the measuring element.
+function caretRect(input) {
+  const box = input.getBoundingClientRect()
+  const mirror = document.createElement('div')
+  const style = getComputedStyle(input)
+  Object.assign(mirror.style, {
+    position: 'fixed', visibility: 'hidden', pointerEvents: 'none',
+    left: box.left + input.clientLeft - input.scrollLeft + 'px',
+    top: box.top + input.clientTop - input.scrollTop + 'px',
+    width: input.clientWidth + 'px', padding: style.padding, font: style.font,
+    lineHeight: style.lineHeight, letterSpacing: style.letterSpacing,
+    whiteSpace: 'pre-wrap', overflowWrap: 'break-word', tabSize: style.tabSize,
+  })
+  const pos = input.selectionDirection === 'backward' ? input.selectionStart : input.selectionEnd
+  mirror.textContent = input.value.slice(0, pos)
+  const marker = document.createElement('span')
+  marker.textContent = input.value.slice(pos) || '\u200b'
+  mirror.append(marker)
+  document.body.append(mirror)
+  const rect = marker.getClientRects()[0]
+  mirror.remove()
+  return rect
+}
+
+function useEditTools(text) {
+  const tools = ref(null), visible = ref(false)
+  let timer
+  function hideTools() {
+    clearTimeout(timer)
+    visible.value = false
+    window.removeEventListener('scroll', hideTools, true)
+    window.removeEventListener('resize', hideTools)
+  }
+  function scheduleTools() {
+    hideTools()
+    timer = setTimeout(async () => {
+      const input = text.value
+      if (!input || input !== document.activeElement || input.disabled) return
+      const rect = caretRect(input), box = input.getBoundingClientRect()
+      if (!rect || rect.bottom < box.top || rect.top > box.bottom || rect.bottom < 0 || rect.top > innerHeight) return
+      visible.value = true
+      await nextTick()
+      const panel = tools.value
+      if (!panel) return
+      const above = rect.top - panel.offsetHeight - 6
+      panel.style.top = (above >= 4 ? above : rect.bottom + 6) + 'px'
+      panel.style.left = Math.max(4, Math.min(rect.left - panel.offsetWidth / 2,
+        document.documentElement.clientWidth - panel.offsetWidth - 4)) + 'px'
+      window.addEventListener('scroll', hideTools, true)
+      window.addEventListener('resize', hideTools)
+    }, 350)
+  }
+  onUnmounted(hideTools)
+  return { tools, visible, scheduleTools, hideTools }
+}
+
+function useActionMenu() {
+  const menu = ref(null)
+  function close(event) {
+    if (event.type === 'keydown' && event.key !== 'Escape') return
+    if (event.type === 'click' && menu.value.contains(event.target)) return
+    menu.value.open = false
+    detach()
+  }
+  function detach() {
+    document.removeEventListener('click', close, true)
+    document.removeEventListener('keydown', close)
+  }
+  function toggleMenu() {
+    menu.value.open = !menu.value.open
+    if (!menu.value.open) return detach()
+    document.addEventListener('click', close, true)
+    document.addEventListener('keydown', close)
+  }
+  onUnmounted(detach)
+  return { menu, toggleMenu }
+}
 
 function edit(row, input) {
   stopListening()
@@ -67,17 +146,8 @@ export default {
         />
         <span class="num">№ {{String(i+1).padStart(3,'0')}}</span>
         <small class="push">{{ rowLabel }}</small>
-        <button class="secondary-edit" :disabled="locked(i)" @click="word" title="Выделите слово в тексте">В словарь</button>
-        <button
-          class="accent secondary-edit"
-          :disabled="locked(i)"
-          @click="accent(row,text)"
-          title="Поставьте курсор после ударной гласной. Повторное нажатие снимает знак."
-        >
-          а́ Ударение
-        </button>
-        <details class="action-menu" @pointerdown="remember" @keydown.enter="remember" @keydown.space="remember">
-          <summary :aria-label="'Меню фрагмента '+(i+1)">Фрагмент</summary>
+        <details ref="menu" class="action-menu" @pointerdown="remember" @keydown.enter="remember" @keydown.space="remember">
+          <summary @click.prevent="toggleMenu" :aria-label="'Меню фрагмента '+(i+1)" title="Действия с фрагментом">⋯</summary>
           <div>
             <small v-if="structureBlocked">{{structureBlocked}}</small>
             <button class="split-row" :disabled="!!structureBlocked"
@@ -90,6 +160,11 @@ export default {
           </div>
         </details>
       </div>
+      <div v-if="visible" ref="tools" class="edit-tools" @mousedown.prevent>
+        <button class="word" @click="hideTools(); word()" title="Выделите слово в тексте">В словарь</button>
+        <button class="accent" @click="hideTools(); accent(row,text)"
+                title="Поставьте курсор после ударной гласной">а́ Ударение</button>
+      </div>
       <textarea
         ref="text"
         maxlength="240"
@@ -98,14 +173,17 @@ export default {
         title="Выделите слово и нажмите правую кнопку мыши, чтобы добавить его в словарь"
         :disabled="locked(i)"
         :value="row.text"
-        @input="edit(row,$event.target)"
+        @input="edit(row,$event.target); scheduleTools()"
+        @focus="scheduleTools" @click="scheduleTools" @select="scheduleTools"
+        @keydown="hideTools" @keyup="$event.key !== 'Escape' && scheduleTools()"
+        @blur="hideTools" @pointerdown="hideTools"
       ></textarea>
       <small v-if="state.rows[i].spoken && row.text===state.rows[i].text">
         По словарю · {{state.rows[i].spoken}}
       </small>
-      <div class="line">
+      <div class="fragment-controls">
         <label>
-          Голос фрагмента
+          Голос
           <select class="speaker" v-model="row.speaker" :disabled="locked(i)" @change="edit(row)">
             <option value="">Как в главе · {{voiceLabel(state.voice)}}</option>
             <template v-for="name in builtinVoices" :key="name">
@@ -118,11 +196,8 @@ export default {
             </optgroup>
           </select>
         </label>
-        <small v-if="designed(row.speaker || model.voice) && !model.voiceDesign.base" role="alert">
-          Для новой озвучки установите модель Base.
-        </small>
-        <label class="push">
-          Пауза после, мс &nbsp;
+        <label>
+          Пауза, мс
           <input
             type="number"
             min="0"
@@ -138,46 +213,51 @@ export default {
           controls
           preload="none"
           @play="playOne($event)"
-          :hidden="!hasAudio(i)"
+          :tabindex="hasAudio(i)?0:-1" aria-label="Основная запись"
           :src="hasAudio(i)?'/'+state.id+'/'+state.rows[i].audio+'?v='+state.version:null"
         ></audio>
-        <template v-if="state.rows[i].takes?.length && hasAudio(i) && !inputs.error">
-          <strong v-if="result?.winner==='main'" class="recommended">Рекомендуется</strong>
-          <button class="context-play" :disabled="locked(i)" @click="playContext('main')">Слушать в контексте</button>
-        </template>
-        <button class="cancel" :hidden="!!state.assembly||!locked(i)" @click="cancelJob(state.id,i)">Отменить</button>
-        <button v-if="model.voiceDesign.enabled" class="secondary-edit" :disabled="locked(i)||stopping"
-                @click="generate(i,undefined,model.takeCount)">Записать дубли ({{model.takeCount}})</button>
-        <button class="gen" :disabled="locked(i)||stopping" @click="generate(i)">
+        <button class="context-play" :disabled="!hasAudio(i)||locked(i)||!!inputs.error"
+                :title="inputs.error" @click="playContext('main')">В контексте</button>
+        <button class="takes-toggle" :aria-expanded="expanded" @click="expanded=!expanded"
+                :disabled="!count && !model.voiceDesign.enabled">Дубли ({{count}}) {{expanded?'▴':'▾'}}</button>
+        <button v-if="!state.assembly && locked(i)" class="cancel" @click="cancelJob(state.id,i)">Отменить</button>
+        <button v-else class="gen" :disabled="locked(i)||stopping" @click="generate(i)">
           {{hasAudio(i)?'Переозвучить':'Озвучить'}}
         </button>
       </div>
-      <small v-if="state.rows[i].takes?.length && (row.text!==state.rows[i].text || row.speaker!==(state.rows[i].speaker||''))">
-        Текст или голос изменён. Сохраните правки и запишите новые дубли для сравнения.
+      <small v-if="designed(row.speaker || model.voice) && !model.voiceDesign.base" role="alert">
+        Для новой озвучки установите модель Base.
       </small>
-      <details class="takes" v-else-if="state.rows[i].takes?.length">
-        <summary>{{hasAudio(i) ? 'Дубли' : 'Выбрать дубль'}} ({{state.rows[i].takes.length}})</summary>
-      <section>
-        <strong v-if="!hasAudio(i)">Выберите дубль для фрагмента №{{i+1}}</strong>
-        <div class="line comparison-controls">
-          <button class="compare-takes" :disabled="!!blocked || result?.loading" @click="compareTakes(i)">
-            Сравнить с соседями
-          </button>
-          <small v-if="blocked">{{blocked}}</small>
-          <span v-if="result" class="comparison-result" role="status">{{result.text}}</span>
-          <button v-if="result" @click="closeComparison">{{result.loading?'Отменить сравнение':'Закрыть сравнение'}}</button>
+      <section v-show="expanded" class="takes">
+        <div class="line">
+          <button class="record-takes" v-if="model.voiceDesign.enabled" :disabled="locked(i)||stopping"
+                  @click="generate(i,undefined,model.takeCount)">Записать дубли ({{model.takeCount}})</button>
+          <strong v-if="count && !hasAudio(i) && !changed">Выберите дубль для фрагмента №{{i+1}}</strong>
         </div>
-        <small>Выбранная запись станет основной. Остальные дубли удалятся.</small>
-        <div class="line" v-for="(take,n) in state.rows[i].takes" :key="take">
-          <span>Дубль {{n+1}}</span>
-          <strong v-if="result?.winner===take" class="recommended">Рекомендуется</strong>
-          <small v-if="state.rows[i].takeInfo?.[take]">{{describeTake(state.rows[i].takeInfo[take])}}</small>
-          <audio controls preload="none" @play="playOne($event)" :src="'/'+state.id+'/'+take"></audio>
-          <button v-if="!inputs.error" class="context-play" :disabled="locked(i)" @click="playContext(take)">Слушать в контексте</button>
-          <button :disabled="state.active" @click="chooseTake(i,take)">Выбрать дубль {{n+1}}</button>
-        </div>
+        <small v-if="count && changed">Текст или голос изменён. Сохраните правки и запишите новые дубли для сравнения.</small>
+        <template v-else-if="count">
+          <strong v-if="result?.winner==='main'" class="recommended">Рекомендуется основная запись</strong>
+          <div class="line comparison-controls">
+            <button class="compare-takes" :disabled="!!blocked || result?.loading" @click="compareTakes(i)">
+              Сравнить с соседями
+            </button>
+            <small v-if="blocked">{{blocked}}</small>
+            <span v-if="result" class="comparison-result" role="status">{{result.text}}</span>
+            <button v-if="result" @click="closeComparison">{{result.loading?'Отменить сравнение':'Закрыть сравнение'}}</button>
+          </div>
+          <small>Выбранная запись станет основной. Остальные дубли удалятся.</small>
+          <div class="take-row" v-for="(take,n) in state.rows[i].takes" :key="take">
+            <div>
+              <b>Дубль {{n+1}}</b>
+              <strong v-if="result?.winner===take" class="recommended">Рекомендуется</strong>
+              <small v-if="state.rows[i].takeInfo?.[take]">{{describeTake(state.rows[i].takeInfo[take])}}</small>
+            </div>
+            <audio controls preload="none" @play="playOne($event)" :src="'/'+state.id+'/'+take"></audio>
+            <button class="context-play" :disabled="locked(i)||!!inputs.error" @click="playContext(take)">В контексте</button>
+            <button :disabled="state.active" @click="chooseTake(i,take)" :aria-label="'Выбрать дубль '+(n+1)">Выбрать дубль</button>
+          </div>
+        </template>
       </section>
-      </details>
     </article>
   `,
   props: { row: Object, i: Number },
@@ -201,7 +281,16 @@ export default {
       if (fragments.get(props.i) === elements) fragments.delete(props.i)
     })
     const inputs = computed(() => comparisonInputs(model.state, model.drafts, props.i))
+    const saved = computed(() => model.state.rows[props.i])
+    const count = computed(() => saved.value.takes?.length || 0)
+    const changed = computed(() => props.row.text !== saved.value.text ||
+      props.row.speaker !== (saved.value.speaker || ''))
+    const expanded = ref(false)
+    watch([count, () => saved.value.audio, () => model.state.id], () => {
+      expanded.value = !!count.value && !saved.value.audio
+    }, { immediate: true })
     return {
+      ...useActionMenu(), ...useEditTools(text), expanded, count, changed,
       voiceLabel, builtinVoices, designed, inputs, compareTakes, closeComparison,
       structureBlocked, applyStructure, insertAt, offset,
       remember(event) {

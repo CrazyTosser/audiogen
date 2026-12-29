@@ -319,7 +319,7 @@ async function run() {
     new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...props }))
   const firstText = rows()[0].querySelector('textarea')
   firstText.focus()
-  check(rows()[0].querySelector('.accent').getClientRects().length, 'Редактор активной строки')
+  check(!rows()[0].querySelector('.edit-tools'), 'Отложенная панель редактора')
   keypress(firstText, 'ArrowDown', { altKey: true })
   await tick()
   check(document.activeElement === rows()[1].querySelector('textarea'), 'Следующий фрагмент')
@@ -376,7 +376,17 @@ async function run() {
   check(model.mixedTakes, 'Mixed takes')
   model.mixedTakes = false
   check(get('profile').options.length === 3, 'Intonation profiles')
-  check(rows()[0].textContent.includes('Записать дубли'), 'Takes button')
+  const toggleTakes = () => rows()[0].querySelector('.takes-toggle')
+  check(!toggleTakes().disabled && toggleTakes().getAttribute('aria-expanded') === 'false',
+    'Можно открыть пустую секцию дублей')
+  toggleTakes().click()
+  await tick()
+  const record = rows()[0].querySelector('.record-takes')
+  check(record?.getClientRects().length && !record.disabled && record.textContent.includes(model.takeCount),
+    'Запись первой серии дублей с числом из настроек главы')
+  toggleTakes().click()
+  await tick()
+  check(!record.getClientRects().length, 'Секция дублей закрыта')
   model.voiceDesign = capabilities
   model.voice = previousVoice
   await tick()
@@ -477,7 +487,7 @@ async function run() {
   check(
     get('build').disabled && get('build').textContent.includes('Сборка главы…') &&
     t.disabled && get('save').disabled && rows()[0].querySelector('.gen').disabled &&
-    rows()[0].querySelector('.cancel').hidden,
+    !rows()[0].querySelector('.cancel')?.getClientRects().length,
     'Assembly lock',
   )
   mixed.waiting.assembly = 'running'
@@ -501,7 +511,8 @@ async function run() {
   check(jobs.length === 1 && jobs[0].dataset.kind === 'speech' && !t.disabled, 'Assembly removed')
   model.state.rows[1].takes = ['test.wav']
   await tick()
-  check(rows()[1].textContent.includes('Выберите дубль для фрагмента №2'), 'Pending take')
+  check(rows()[1].querySelector('.takes-toggle').getAttribute('aria-expanded') === 'true' &&
+    rows()[1].querySelector('.take-row')?.getClientRects().length, 'Дубли без основной записи раскрыты')
   model.state.rows[1].takes = []
   window.fetch = fetchOriginal
   get('pauseQueue').click()
@@ -529,6 +540,10 @@ async function run() {
   first.audio = second.audio = 'test-player.wav'
   first.takes = ['test-player.wav']
   await tick()
+  check(toggleTakes().getAttribute('aria-expanded') === 'false', 'Дубли при основной записи свёрнуты')
+  toggleTakes().click()
+  await tick()
+  check(rows()[0].querySelector('.take-row')?.getClientRects().length, 'Открытие дублей при основной записи')
   const [main, take] = rows()[0].querySelectorAll('audio')
   const next = rows()[1].querySelector('audio')
   await main.play()

@@ -19,6 +19,43 @@ function type(field, value) {
   field.value = value
   field.dispatchEvent(new Event('input', { bubbles: true }))
 }
+async function fragmentEditing() {
+  const row = rows()[0]
+  const editor = field(0)
+  const menu = row.querySelector('.action-menu')
+  const toggle = menu.querySelector('summary')
+  const escape = target => target.dispatchEvent(new KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, key: 'Escape',
+  }))
+  toggle.click()
+  await waitFor(() => menu.open, 'Открытие меню фрагмента')
+  document.body.click()
+  await waitFor(() => !menu.open, 'Закрытие меню по внешнему клику')
+  toggle.focus()
+  toggle.click()
+  await waitFor(() => menu.open, 'Повторное открытие меню')
+  escape(toggle)
+  await waitFor(() => !menu.open, 'Закрытие меню по Escape')
+
+  const tools = () => row.querySelector('.edit-tools')
+  type(editor, 'Утро. Ветер.')
+  editor.setSelectionRange(1, 1)
+  await Vue.nextTick()
+  const height = row.offsetHeight
+  check(!tools(), 'Панель не появляется во время ввода')
+  await waitFor(tools, 'Панель у курсора')
+  const rect = tools().getBoundingClientRect()
+  check(rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth && row.offsetHeight === height,
+    'Панель в пределах окна без сдвига карточки')
+  tools().querySelector('.accent').click()
+  await Vue.nextTick()
+  check(editor.value === 'У\u0301тро. Ветер.' && editor.selectionStart === 2, 'Ударение у курсора')
+  editor.setSelectionRange(0, 5)
+  await waitFor(() => tools()?.querySelector('.word'), 'Команды над выделением')
+  escape(editor)
+  await Vue.nextTick()
+  check(!tools() && editor.selectionEnd === 5, 'Escape скрывает панель и сохраняет выделение')
+}
 async function compact() {
   await waitFor(() => rows().length === 2, 'Открытие книги')
   const { model, api } = await import('/static/core.js')
@@ -30,6 +67,7 @@ async function compact() {
       bubbles: true, cancelable: true, ctrlKey: true, shiftKey: true, key: 'Enter',
     }))
   }
+  await fragmentEditing()
   type(field(0), 'Утро. Ветер.')
   split()
   await waitFor(() => rows().length === 3 && !model.busy, 'Разделение')
