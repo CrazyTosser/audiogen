@@ -255,6 +255,9 @@ class Handler(BaseHTTPRequestHandler):
         ):
             return self.send_error(400)
         size = int(lengths[0])
+        if self.path == "/project-import":
+            from . import transfer_api
+            return transfer_api.upload(self, size)
         if size > (MAX_BOOK if upload else 8000000):
             return self.send_error(413)
         mime = "application/octet-stream" if upload else "application/json"

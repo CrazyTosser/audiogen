@@ -65,3 +65,29 @@ def dispatch(action, data):
 
 def recover():
     """Восстановление файлов при запуске студии."""
+
+    transfer.recover()
+
+
+def upload(handler, size):
+    import json
+    from urllib.parse import unquote
+
+    if not 0 < size <= transfer.MAX_BYTES + 16 * 1024**2:
+        return handler.send_error(413)
+    if handler.headers.get("Content-Type") != "application/octet-stream":
+        return handler.send_error(400)
+    try:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "project.zip"
+            with path.open("wb") as file:
+                while size:
+                    chunk = handler.rfile.read(min(size, 1024 * 1024))
+                    if not chunk:
+                        raise ValueError("Архив передан не полностью.")
+                    file.write(chunk)
+                    size -= len(chunk)
+            result = transfer.import_project(path, unquote(handler.headers.get("X-Book-Name", "")))
+    except Exception as exc:
+        return handler.send(json.dumps(str(exc)).encode(), "application/json", 400)
+    return handler.send(json.dumps(result).encode(), "application/json")

@@ -92,10 +92,7 @@ def unpack_fb2(raw):
         ) from exc
 
 
-def import_book(name, raw, emit):
-    zipped = name.lower().endswith(".fb2.zip")
-    if zipped:
-        name = name[:-4]
+def validate_name(name):
     if (
         not re.fullmatch(r'[^<>:"/\\|?*\x00-\x1f]+[.]fb2', name, re.I)
         or name.startswith(".")
@@ -103,6 +100,14 @@ def import_book(name, raw, emit):
         or re.match(r"^(con|prn|aux|nul|com\d|lpt\d)\s*\.", name, re.I)
     ):
         raise ValueError("Выберите файл .fb2 или .fb2.zip с допустимым именем.")
+    return name[:-4] + ".fb2"
+
+
+def import_book(name, raw, emit):
+    zipped = name.lower().endswith(".fb2.zip")
+    if zipped:
+        name = name[:-4]
+    name = validate_name(name)
     if not 0 < len(raw) <= MAX_BOOK:
         raise ValueError("Допустим непустой FB2 до 64 МБ.")
     log.debug("import.start book=%s bytes=%d", name, len(raw))

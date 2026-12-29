@@ -213,9 +213,9 @@ def chapter_state(book, voice, n, rules, digest, prepare, metadata=None):
             rows = prepare()
             if not rows:
                 raise EmptyChapter("В главе нет текста для озвучки")
-            folder.mkdir(parents=True, exist_ok=True)
             base = dict(metadata or {}, rows=[row.copy() for row in rows])
             state = dict(rows=rows, voice=voice, version=0, normalization=base)
+        folder.mkdir(parents=True, exist_ok=True)
         if "book" not in state:
             state.update(book=book.name, chapter=n)
             save(folder, state)
