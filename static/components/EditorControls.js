@@ -1,14 +1,14 @@
 import { model, state } from '../core.js'
 import {
-  ready, locked, chosen, adjacent, listen, pauseListening, stopListening, generate, mergeRows, checkpoint, restore,
+  ready, locked, chosen, adjacent, listen, pauseListening, stopListening, generate, mergeRows, checkpoint,
 } from '../editor.js'
 import { cancelJob } from '../queue.js'
-import { computed, onUnmounted } from '../vue.js'
+import { computed, ref, onMounted, onUnmounted } from '../vue.js'
 
 export default {
   name: 'EditorControls',
   template: /* html */ `
-    <footer class="line editor-controls">
+    <footer class="line editor-controls" ref="toolbar">
       <span id="msg" class="push" role="status" :class="{error:model.error}">
         {{model.message}}
       </span>
@@ -41,16 +41,23 @@ export default {
       >
         {{adjacent?'Объединить ('+chosen.length+')':'Выберите соседние фрагменты'}}
       </button>
-      <button id="restore" @click="restore" :hidden="!state?.saved" :disabled="state?.active">
-        Восстановить
-      </button>
-      <button id="save" @click="checkpoint" :disabled="allLocked">Сохранить главу</button>
-      <button class="primary" id="build" @click="generate()" :disabled="!state||state.active||model.busy">
+      <button id="save" :hidden="!state" @click="checkpoint" :disabled="allLocked || model.busy">Сохранить копию</button>
+      <button class="primary" id="build" :hidden="!state || chosen.length > 0 && !state.active"
+              @click="generate()" :disabled="!state||state.active||model.busy">
         {{ buildLabel }}
       </button>
     </footer>
   `,
   setup() {
+    const toolbar = ref(null)
+    const observer = new ResizeObserver(() => {
+      document.documentElement.style.setProperty('--toolbar-height', toolbar.value.offsetHeight + 'px')
+    })
+    onMounted(() => observer.observe(toolbar.value))
+    onUnmounted(() => {
+      observer.disconnect()
+      document.documentElement.style.removeProperty('--toolbar-height')
+    })
     onUnmounted(stopListening)
     const buildLabel = computed(() => {
       if (state.value?.assembly) return 'Сборка главы…'
@@ -61,6 +68,7 @@ export default {
     const stopping = computed(() => model.batches?.[state.value?.id]?.cancelled)
     return {
       model,
+      toolbar,
       state,
       stopping,
       buildLabel,
@@ -73,7 +81,6 @@ export default {
       generate,
       mergeRows,
       checkpoint,
-      restore,
       cancelJob,
     }
   },

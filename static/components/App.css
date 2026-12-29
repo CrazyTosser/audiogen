@@ -1,3 +1,6 @@
+html {
+  scroll-padding-block: 12px calc(var(--toolbar-height, 90px) + 16px);
+}
 #studio {
   --sidebar-width: 315px;
   --sidebar-offset: 0px;
@@ -5,7 +8,52 @@
 #main {
   max-width: 1080px;
   margin: auto;
-  padding: 28px 20px 185px;
+  padding: 16px 20px calc(var(--toolbar-height, 90px) + 24px);
+}
+.action-menu {
+  position: relative;
+}
+.action-menu summary {
+  border: 1px solid #cdd6cf;
+  padding: 9px 13px;
+  background: white;
+  color: #214c40;
+  border-radius: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.action-menu[open] summary {
+  background: #e2f1e4;
+  color: #153e36;
+}
+.action-menu > div {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 6px);
+  right: 0;
+  background: white;
+  border: 1px solid #d5dad3;
+  border-radius: 12px;
+  box-shadow: 0 8px 26px #153e3624;
+  padding: 5px;
+  width: min(250px, 88vw);
+}
+.action-menu > div button {
+  width: 100%;
+  font-size: 14px;
+  border: none;
+  text-align: left;
+  margin: 0;
+}
+@media (max-width: 600px) {
+  #main {
+    padding-inline: 12px;
+  }
+  .action-menu > div {
+    position: fixed;
+    inset: auto 5vw calc(var(--toolbar-height, 90px) + 8px);
+    width: auto;
+  }
 }
 body:has(#studio[data-v-app]) #startup {
   display: none;

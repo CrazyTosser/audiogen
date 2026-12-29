@@ -5,12 +5,11 @@ import { chapterList, loadBook } from '../library.js'
 import RenormalizationDialog from './RenormalizationDialog.js'
 import BatchDialog from './BatchDialog.js'
 import VoiceDialog from './VoiceDialog.js'
-import VoiceDesignDialog from './VoiceDesignDialog.js'
 
 export default {
   name: 'LibraryPanel',
   template: /* html */ `
-    <nav class="line library-nav">
+    <nav v-if="model.books.length" class="line library-nav" aria-label="Выбор проекта">
       <label>
         Книга
         <select id="book" v-model="model.book" @change="navigate('book')">
@@ -25,29 +24,38 @@ export default {
       </label>
       <label class="voice-field">
         Голос
-        <select id="voice" v-model="model.voice" @change="changeVoice($event.target.value)">
+        <select id="voice" ref="voiceSelect" v-model="model.voice" @change="changeVoice($event.target.value)">
           <option v-for="name in builtinVoices" :key="name" :value="name">{{voiceLabel(name)}}</option>
           <optgroup v-if="designedVoices.length" label="Мои голоса">
             <option v-for="name in designedVoices" :key="name" :value="name">{{voiceLabel(name)}}</option>
           </optgroup>
         </select>
       </label>
-      <button v-if="model.voiceDesign.enabled" id="createVoice" @click="designer.show()">Создать голос</button>
-      <button id="renorm" @click="renorm.show()" :disabled="!model.book">Повторно нормализовать</button>
-      <button id="batch" @click="batch.show()" :disabled="!model.state">Озвучить главы…</button>
-      <button id="add" @click="picker.click()" class="primary">＋ Добавить FB2 / ZIP</button>
-      <input
-        id="file"
-        ref="picker"
-        @change="importFile"
-        type="file"
-        accept=".fb2,.fb2.zip,.zip"
-        hidden
-      />
+      <details class="action-menu" id="bookMenu">
+        <summary>Меню книги</summary>
+        <div>
+          <button id="add" @click="picker.click()">Добавить FB2 / FB2.ZIP</button>
+          <button id="renorm" @click="renorm.show()" :disabled="!model.book">Повторная нормализация</button>
+          <button id="batch" @click="batch.show()" :disabled="!model.state">Озвучить главы…</button>
+        </div>
+      </details>
     </nav>
-    <div id="batchReport" :hidden="!report" role="status" class="line">
-      <span class="push" id="batchText">{{report}}</span>
-      <button aria-label="Закрыть отчёт" id="dismissReport" @click="report=''">×</button>
+    <section v-else-if="!model.busy" class="empty-library">
+      <h1>В библиотеке пока нет книг</h1>
+      <button id="add" @click="picker.click()" class="primary">Добавить FB2 / FB2.ZIP</button>
+    </section>
+    <input id="file" ref="picker" @change="importFile" type="file" accept=".fb2,.fb2.zip" hidden />
+    <div id="batchReport" :hidden="!report" class="line">
+      <div class="push" v-if="report">
+        <span id="batchText" role="status">{{report.summary}}</span>
+        <details v-if="report.failures.length" :key="report">
+          <summary>Ошибки ({{report.failures.length}})</summary>
+          <p v-for="[n, reason] in report.failures" :key="n">
+            <button @click="openFailure(report, +n)">Глава {{n}}</button> {{reason}}
+          </p>
+        </details>
+      </div>
+      <button aria-label="Закрыть отчёт" id="dismissReport" @click="report=null">×</button>
     </div>
     <section id="import" :hidden="!upload.phase" aria-live="polite">
       <div class="line">
@@ -64,16 +72,25 @@ export default {
     <renormalization-dialog ref="renorm"></renormalization-dialog>
     <batch-dialog ref="batch" @report="report=$event"></batch-dialog>
     <voice-dialog ref="switcher"></voice-dialog>
-    <voice-design-dialog v-if="model.voiceDesign.enabled" ref="designer"></voice-design-dialog>
   `,
-  components: { RenormalizationDialog, BatchDialog, VoiceDialog, VoiceDesignDialog },
-  setup() {
+  components: { RenormalizationDialog, BatchDialog, VoiceDialog },
+  setup(_, { expose }) {
     const batch = ref(null),
       renorm = ref(null),
       switcher = ref(null),
-      designer = ref(null),
+      voiceSelect = ref(null),
       picker = ref(null),
-      report = ref('')
+      report = ref(null)
+    expose({ focusVoice: () => voiceSelect.value?.focus() })
+    function openFailure({ book, voice }, n) {
+      task('Открытие главы…', async () => {
+        await save()
+        const selection = await chapterList(book, voice, n)
+        if (selection.chapter !== n) throw Error('Эта глава больше недоступна.')
+        await loadBook(selection)
+        scrollTo(0, 0)
+      })
+    }
     const upload = reactive({ phase: '', counts: '', done: null, total: 1 })
     function importFile(event) {
       const file = event.target.files[0]
@@ -186,6 +203,6 @@ export default {
         return 'Выбран голос ' + voiceLabel(next)
       })
     }
-    return { model, voiceLabel, builtinVoices, designedVoices, designer, titles, batch, renorm, switcher, picker, report, upload, importFile, navigate, changeVoice }
+    return { model, voiceLabel, builtinVoices, designedVoices, voiceSelect, titles, batch, renorm, switcher, picker, report, upload, importFile, navigate, changeVoice, openFailure }
   },
 }

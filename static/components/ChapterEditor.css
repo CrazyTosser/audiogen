@@ -1,6 +1,32 @@
 #heading {
-  font: normal 32px Georgia;
-  margin: 24px 0 7px;
+  font: normal 26px Georgia;
+  margin-block: 0;
+  flex: 1 1 250px;
+  overflow-wrap: anywhere;
+}
+.chapter-bar {
+  margin-block: 14px 8px;
+}
+#chapterMenu {
+  margin-left: auto;
+}
+#stats progress {
+  display: block;
+  height: 9px;
+  width: 120px;
+  accent-color: #17604d;
+}
+#readingSettings summary {
+  font-size: 14px;
+  color: #365e52;
+  cursor: pointer;
+  padding-block: 6px;
+}
+#readingSettings[open] {
+  border-bottom: 1px solid #d5dad3;
+}
+#readingSettings .line {
+  margin-top: 8px;
 }
 #continuous {
   width: auto;

@@ -48,6 +48,27 @@ export const items = computed(() => {
     Number(b.job === 'running') - Number(a.job === 'running'),
   )
 })
+// A batch id identifies one chapter and main voice, even for the same FB2.
+export const queueBooks = computed(() => {
+  const books = new Map(), chapters = new Map()
+  for (const item of items.value) {
+    const { id, batch } = item
+    if (!books.has(batch.book)) books.set(batch.book, { book: batch.book, chapters: [] })
+    if (!chapters.has(id)) {
+      const jobs = Object.values(batch.jobs).filter(job => job !== 'cancelled')
+      const chapter = {
+        id, batch, items: [], total: jobs.length,
+        done: jobs.filter(job => job === 'done').length,
+        failed: jobs.filter(job => job === 'failed').length,
+      }
+      chapters.set(id, chapter)
+      books.get(batch.book).chapters.push(chapter)
+    }
+    chapters.get(id).items.push(item)
+  }
+  return [...books.values()]
+})
+
 export const summary = computed(() => {
   if (!model.batches) return model.disconnected ? 'Восстанавливаем соединение…' : 'Подключение…'
   const assemblies = items.value.filter((item) => item.kind === 'assembly').length

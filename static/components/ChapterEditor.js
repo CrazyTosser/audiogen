@@ -1,17 +1,17 @@
-import { computed } from '../vue.js'
+import { computed, ref } from '../vue.js'
 import { model, state, designed } from '../core.js'
-import { clearAudio, ready } from '../editor.js'
+import { clearAudio, ready, restore } from '../editor.js'
 import FragmentRow from './FragmentRow.js'
 
 export default {
   name: 'ChapterEditor',
   template: /* html */ `
-    <h1 id="heading">{{model.heading||"Подготовка текста…"}}</h1>
-    <div class="line">
-      <small id="stats" class="push">{{state ? "Готово "+ready+" из "+state.rows.length : ""}}</small>
-      <button id="clearAudio" @click="clearAudio" :disabled="!state || state.active" class="cancel">
-        Очистить кеш озвучки
-      </button>
+    <div class="line chapter-bar" v-if="model.book">
+      <h1 id="heading" class="push">{{model.heading||"Подготовка текста…"}}</h1>
+      <small id="stats" v-if="state">
+        Готово {{ready}} из {{state.rows.length}}
+        <progress :max="state.rows.length" :value="ready" aria-label="Готовые записи"></progress>
+      </small>
       <a
         id="download"
         :hidden="!state?.compiled || model.dirty"
@@ -20,7 +20,25 @@ export default {
       >
         Скачать MP3 ↓
       </a>
+      <details class="action-menu" id="chapterMenu" v-if="state">
+        <summary>Меню главы</summary>
+        <div>
+          <button id="restore" @click="restore" :disabled="!state.saved || state.active">Восстановить копию</button>
+          <button id="clearAudio" @click="clearAudio" :disabled="state.active" class="cancel">
+            Удалить записи главы
+          </button>
+        </div>
+      </details>
     </div>
+    <details id="readingSettings" ref="settings">
+      <summary>
+        Настройки озвучки
+        <span v-if="model.voiceDesign.enabled">
+          · {{onlyDesigned ? 'Base · SDPA' : model.engine === 'sdpa-b2' ? 'SDPA ×2' : 'Faster'}}
+          · {{profiles[model.profile]}} · {{model.mixedTakes ? 'Смешанные дубли' : 'Дубли'}} ×{{model.takeCount}}
+        </span>
+        · {{model.continuous ? 'Связное чтение' : 'По фрагментам'}}
+      </summary>
     <div class="line" v-if="model.voiceDesign.enabled">
       <small v-if="hasDesigned" class="design-note">Для моих голосов используется Base на SDPA. Интонацию задаёт образец. Профиль влияет только на параметры генерации. Выбор движка относится ко встроенным голосам.</small>
       <label>Движок
@@ -31,9 +49,7 @@ export default {
       </label>
       <label>Интонация
         <select id="profile" v-model="model.profile">
-          <option value="stable">Стабильная</option>
-          <option value="narrator">Дикторская</option>
-          <option value="expressive">Художественная</option>
+          <option v-for="(label,id) in profiles" :key="id" :value="id">{{label}}</option>
         </select>
       </label>
       <label>Дублей
@@ -52,6 +68,7 @@ export default {
       </label>
       <small>· До 4 соседних фрагментов одним дублем. Проверьте разделение на слух.</small>
     </p>
+    </details>
     <div id="list" @contextmenu="$emit('contextmenu',$event)">
       <fragment-row
         v-for="(row,i) in model.drafts"
@@ -63,11 +80,18 @@ export default {
   `,
   emits: ['contextmenu'],
   components: { FragmentRow },
-  setup() {
+  setup(_, { expose }) {
+    const settings = ref(null)
+    expose({ showSettings() {
+      settings.value.open = true
+      settings.value.querySelector('summary').focus()
+      settings.value.scrollIntoView({ block: 'nearest' })
+    } })
     const voices = computed(() => model.drafts.length
       ? model.drafts.map(row => row.speaker || model.voice) : [model.voice])
     return {
-      model, state, ready, clearAudio,
+      model, state, ready, clearAudio, restore, settings,
+      profiles: { stable: 'Стабильная', narrator: 'Дикторская', expressive: 'Художественная' },
       hasDesigned: computed(() => voices.value.some(designed)),
       onlyDesigned: computed(() => voices.value.every(designed)),
     }

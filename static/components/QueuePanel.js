@@ -1,23 +1,23 @@
 import { fragments, model, voiceLabel, paused, api, task, status, useEvent } from '../core.js'
 import { chapterList, loadBook } from '../library.js'
 
-import { computed, nextTick, ref, onMounted, onUnmounted, watch } from '../vue.js'
-import { cancelJob, items, summary } from '../queue.js'
+import { nextTick, ref, onMounted, onUnmounted, watch } from '../vue.js'
+import { cancelJob, items, queueBooks, summary } from '../queue.js'
 
 export default {
   name: 'QueuePanel',
   template: /* html */ `
     <header class="line queue-header">
+      <b>AudioGen</b>
       <button
         id="lexToggle"
         aria-controls="lex"
         :aria-expanded="model.lexOpen"
         @click="model.lexOpen=!model.lexOpen"
       >
-        ☰ Словарь
+        Словари
       </button>
-      <b>AudioGen</b>
-      <span id="runtime" :title="runtimeTitle">{{runtime}}</span>
+      <slot></slot>
       <button id="pauseQueue" :class="{paused}" :disabled="paused===null || changing || model.disconnected"
               title="Пауза озвучки сохраняется после перезапуска. Сборка глав продолжается."
               @click="togglePause">
@@ -38,12 +38,23 @@ export default {
           <div v-if="paused" class="forecast" role="status">
             Озвучка на паузе. Текущие фрагменты будут озвучены. Сборка глав продолжается.
           </div>
-          <div v-for="item in forecasts" :key="item.book" class="forecast">
-            {{item.book}} · {{item.finish}}
-          </div>
           <div id="jobs">
             <template v-if="model.queueOpen">
-              <div class="jobrow" v-for="{id,batch,index,job,kind} in items"
+              <section v-for="group in queueBooks" :key="group.book">
+                <div class="forecast">
+                  <strong>{{group.book}}</strong> {{forecasts.find(f=>f.book===group.book)?.finish}}
+                </div>
+                <div v-for="{id,batch,items:tasks,total,done,failed} in group.chapters" :key="id" class="queue-chapter">
+                  <details>
+                    <summary>
+                      Глава {{batch.chapter}} · {{voiceLabel(batch.voice)}}
+                      <small v-if="batch.assembly">{{batch.assembly==='running' ? 'Собирается' : 'Сборка в очереди'}}</small>
+                      <small v-else>
+                        Готово {{done}} из {{total}} {{failed ? '· Ошибок ' + failed : ''}}
+                        <progress :max="total" :value="done" aria-label="Готовые задания"></progress>
+                      </small>
+                    </summary>
+              <div class="jobrow" v-for="{index,job,kind} in tasks"
                    :key="id+'-'+kind+'-'+index" :data-kind="kind">
                 <button :data-job="job" @click="jump(batch,index)">
                   <template v-if="kind==='assembly'">
@@ -52,23 +63,24 @@ export default {
                   </template>
                   <template v-else>
                     <strong>Озвучка · № {{index+1}} · {{job==='running'?'Озвучивается':'В очереди'}}</strong>
-                    <small>{{batch.book}} · Глава {{batch.chapter}} · {{voiceLabel(batch.speakers[index])}}</small>
+                    <small>{{voiceLabel(batch.speakers[index] || batch.voice)}}</small>
                     <span>{{batch.texts[index]}}</span>
                   </template>
                 </button>
-                <button class="cancel remove" @click="cancelJob(id,index)">
+                <button v-if="kind==='speech'" class="cancel remove" @click="cancelJob(id,index)">
                   {{job==='running'?'Отменить':'Снять'}}
                 </button>
               </div>
-              <template v-for="(batch,id) in model.batches" :key="id">
-                <button v-if="!batch.cancelled && !batch.assembly" class="cancel stop" @click="cancelJob(id)">
-                  Отменить главу {{batch.chapter}} · {{batch.book}} · {{voiceLabel(batch.voice)}}
-                </button>
-              </template>
+                  </details>
+                  <button class="cancel stop" :aria-label="'Отменить главу '+batch.chapter+' · '+batch.book+' · '+voiceLabel(batch.voice)"
+                          @click="cancelJob(id)">Отменить главу</button>
+                </div>
+              </section>
             </template>
           </div>
         </div>
       </details>
+      <span id="runtime" :title="runtimeTitle">{{runtime}}</span>
     </header>
   `,
   props: { draw: Function, save: Function },
@@ -308,6 +320,6 @@ export default {
         socket.close()
       }
     })
-    return { model, voiceLabel, queue, paused, changing, togglePause, forecasts, runtime, runtimeTitle, jump, cancelJob, summary, items }
+    return { model, voiceLabel, queue, paused, changing, togglePause, forecasts, runtime, runtimeTitle, jump, cancelJob, summary, items, queueBooks }
   },
 }

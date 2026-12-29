@@ -24,14 +24,13 @@ export default {
       </div>
       <div class="line">
         <button id="closeBatch" @click="dialog.close()" class="push">Отмена</button>
-        <button id="wholeBook" @click="submitChapters('all')">Всю книгу</button>
         <button
           id="selectedChapters"
           @click="submitChapters([...selected].sort((a,b)=>a-b))"
           :disabled="!selected.length"
           class="primary"
         >
-          Озвучить выбранные
+          Озвучить выбранные ({{selected.length}})
         </button>
       </div>
     </dialog>
@@ -60,22 +59,21 @@ export default {
           engine: model.engine, profile: model.profile,
           continuous: model.continuous,
         })
-        const failed = Object.entries(result.failed).map(([n, why]) => 'Глава ' + n + ' — ' + why)
-        emit(
-          'report',
-          [
+        const failures = Object.entries(result.failed)
+        emit('report', {
+          book: book.value, voice: voice.value, failures,
+          summary: [
             book.value,
             voiceLabel(voice.value),
             'Добавлено глав ' + result.queued.length,
             'Уже готовы ' + result.ready.length,
             'Уже в работе ' + result.active.length,
             'Пропущено разделителей сцен ' + result.skipped.length,
-            ...failed,
           ].join(' · '),
-        )
+        })
         if (result.queued.includes(+chapter.value) || result.active.includes(+chapter.value))
           await openChapter()
-        return failed.length ? 'Не все главы добавлены. См. отчёт.' : 'Очередь обновлена'
+        return failures.length ? 'Не все главы добавлены. См. отчёт.' : 'Очередь обновлена'
       })
     }
     return { dialog, voiceLabel, available, selected, titles, model, submitChapters }

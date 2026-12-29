@@ -313,6 +313,24 @@ async function run() {
   const tick = Vue.nextTick
   const rows = () => document.querySelectorAll('article')
   check(rows().length === 2, 'Demo chapter')
+  for (const [menu, actions] of [
+    ['bookMenu', ['renorm', 'batch', 'add']],
+    ['chapterMenu', ['clearAudio', 'restore']],
+    ['readingSettings', ['continuous']],
+  ]) {
+    const section = get(menu)
+    check(section && !section.open && actions.every(id => section.contains(get(id))), 'Компактное меню ' + menu)
+    const summary = section.querySelector('summary')
+    summary.focus()
+    check(document.activeElement === summary, 'Доступ к меню с клавиатуры ' + menu)
+    summary.click()
+    check(section.open && get(actions[0]).getClientRects().length, 'Открытие меню ' + menu)
+    summary.click()
+  }
+  check(get('stats').querySelector('progress')?.max === 2, 'Прогресс главы')
+  check(document.documentElement.scrollWidth <= innerWidth, 'Ширина студии ' + innerWidth)
+  if (model.voiceDesign.enabled)
+    check(get('voiceMenu')?.contains(get('createVoice')), 'Создание голоса в меню')
   if (model.voices.includes('Ryan')) return qwenVoices(model)
   await renormalization(model)
   checkOptions(get('voice'), [['Irina', 'Irina (Ж)'], ['Pavel', 'Pavel (М)']])
@@ -362,6 +380,8 @@ async function run() {
   await tick()
   await tick()
   check(get('batchDialog').open, 'Batch dialog')
+  check(!get('wholeBook') && get('selectedChapters').textContent.trim() === 'Озвучить выбранные (1)',
+    'Один запуск выбранных глав')
   check(footer.getBoundingClientRect().left === 0, 'Sidebar closed')
   get('noChapters').click()
   await tick()
@@ -396,7 +416,7 @@ async function run() {
   check(get('runtime').textContent.includes('Финиш') && get('panel').querySelector('.forecast'), 'Forecast')
   const mixed = {
     speech: { ...batch, chapter: 3, jobs: { 0: 'queued', 1: 'running', 2: 'queued' } },
-    waiting: { ...batch, chapter: 4, jobs: {}, assembly: 'queued' },
+    waiting: { ...batch, chapter: 4, voice: 'Pavel', jobs: {}, assembly: 'queued' },
     [batch.id]: { ...batch, jobs: {}, assembly: 'running' },
   }
   const updateQueue = async (batches) => {
@@ -405,6 +425,14 @@ async function run() {
     return [...get('jobs').querySelectorAll('.jobrow')]
   }
   let jobs = await updateQueue(mixed)
+  const groups = get('jobs').querySelectorAll('.queue-chapter')
+  check(groups.length === 3 && groups[1].querySelector('summary').textContent.includes('Pavel') &&
+    groups[2].querySelectorAll('.jobrow').length === 3 && groups[2].querySelector('progress').max === 3,
+    'Группы очереди и прогресс отдельных глав')
+  const alternate = { ...mixed.speech, voice: 'Pavel' }
+  await updateQueue({ ...mixed, alternate })
+  check(get('jobs').querySelectorAll('.queue-chapter').length === 4, 'Разные голоса одной главы')
+  jobs = await updateQueue(mixed)
   check(get('count').textContent === '5', 'Two assemblies and three fragments')
   check(get('summary').textContent === 'Сборок 2 · Фрагментов на озвучку 3', 'Queue breakdown')
   check(
@@ -435,7 +463,7 @@ async function run() {
     cancelled = JSON.parse(opts.body)
     return Promise.resolve(new Response('{"ok":true}'))
   }
-  jobs[1].querySelector('.remove').click()
+  jobs[1].closest('.queue-chapter').querySelector('.stop').click()
   await tick()
   window.confirm = confirmOriginal
   check(cancelled.id === batch.id && !('index' in cancelled), 'Cancel assembly by chapter')
@@ -538,11 +566,14 @@ async function run() {
   check(choices.map(box => box.disabled ? '-' : box.value).join() === '-,2,-,4' &&
     choices.filter(box => box.checked).map(box => box.value).join() === '2,4' &&
     get('batchCount').textContent === 'Выбрано 2 из 2', 'Select all available')
-  get('wholeBook').click()
+  choices[1].click()
+  await tick()
+  check(get('selectedChapters').textContent.trim() === 'Озвучить выбранные (1)', 'Счётчик после снятия выбора')
+  get('selectedChapters').click()
   await idle()
   const report = get('batchText').textContent
-  check(report.includes('Добавлено глав 1') && report.includes('Уже готовы 1') &&
-    report.includes('Пропущено разделителей сцен 2'), 'Batch report: ' + report)
+  check(report.includes('Добавлено глав 1') && report.includes('Уже готовы 0') &&
+    report.includes('Пропущено разделителей сцен 0'), 'Только отмеченная глава в отчёте ' + report)
   for (let n = 0; n < 100; n++) {
     if (!Object.keys(await (await fetch('/test-queue')).json()).length) break
     await new Promise(resolve => setTimeout(resolve, 30))

@@ -1,5 +1,6 @@
 .library-nav {
-  padding-bottom: 22px;
+  padding-bottom: 14px;
+  align-items: flex-end;
   border-bottom: 1px solid #d5dad3;
 }
 .library-nav label {
@@ -25,9 +26,21 @@
   accent-color: #17604d;
   margin-top: 12px;
 }
-#batch,
-#add {
-  align-self: end;
+#bookMenu {
+  margin-left: auto;
+}
+.empty-library {
+  text-align: center;
+  padding: 40px 10px;
+}
+#batchReport details summary {
+  cursor: pointer;
+  color: #a13931;
+  margin-top: 6px;
+}
+#batchReport .push {
+  flex: 1;
+  min-width: 0;
 }
 #phase {
   overflow-wrap: anywhere;
