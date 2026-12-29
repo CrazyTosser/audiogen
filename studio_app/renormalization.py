@@ -82,6 +82,34 @@ def boundary_report(items, path, voice, rules, digest):
 def _boundaries(items, path, voice, rules, digest):
     issues = boundary_report(items, path, voice, rules, digest)
     invalid = {issue["chapter"] for issue in issues}
+    # У старой главы без хеша источника единственный совпавший фрагмент
+    # не доказывает конец сдвига. Проверяем весь текст либо обе границы.
+    def sequence(rows):
+        return tuple(row["text"] for row in rows)
+
+    current = [sequence(item["fresh"]) for item in items.values()]
+    saved = [sequence(item["state"]["rows"]) for item in items.values() if item["state"]]
+    for issue in issues:
+        if issue["reason"] == "extra_chapter":
+            key = projects.project_key(path, voice, issue["chapter"], rules, digest, readonly=True)
+            extra = store.get(settings.OUT / key / "state.json", readonly=True)
+            if extra:
+                saved.append(sequence(extra["rows"]))
+
+    def pairs(sections):
+        return Counter(pair for section in sections for pair in zip(section, section[1:]))
+
+    current_pairs, saved_pairs = pairs(current), pairs(saved)
+    current_counts, saved_counts = Counter(current), Counter(saved)
+
+    def confirmed(old, new):
+        if old == new and saved_counts[old] == current_counts[new] == 1:
+            return True
+        if min(len(old), len(new)) < 4:
+            return False
+        return all(old[edge] == new[edge] and saved_pairs[old[edge]] == current_pairs[new[edge]] == 1
+                   for edge in (slice(2), slice(-2, None)))
+
     blocked = set()
     uncertain = False
     for n, item in items.items():
@@ -91,6 +119,9 @@ def _boundaries(items, path, voice, rules, digest):
             uncertain = True
         elif original and original == item["meta"]["source"]:
             uncertain = False
+        elif uncertain and state and item["fresh"]:
+            if confirmed(sequence(state["rows"]), sequence(item["fresh"])):
+                uncertain = False
         if uncertain:
             blocked.add(n)
     return issues, blocked
