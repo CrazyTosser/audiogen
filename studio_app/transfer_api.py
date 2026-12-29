@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 from threading import Timer
 
-from . import runtime, transfer
+from . import removal, runtime, transfer
 
 _pending = {}
 _receipts = {}
@@ -60,6 +60,12 @@ def download(handler, token):
 def dispatch(action, data):
     if action == "project-export":
         return _export(data)
+    if action == "project-preview":
+        return removal.preview(data["book"])
+    if action == "project-remove":
+        receipt = data.get("receipt") if data.get("confirmed") is True else None
+        return removal.remove(data["book"], data["revision"], delete_fb2=data["deleteFb2"],
+                              export_receipt=receipt, skip_export=data["skipExport"])
     raise ValueError("Неизвестная операция с проектом.")
 
 
@@ -67,6 +73,7 @@ def recover():
     """Восстановление файлов при запуске студии."""
 
     transfer.recover()
+    removal.recover()
 
 
 def upload(handler, size):

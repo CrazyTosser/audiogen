@@ -287,7 +287,7 @@ def recover():
         if tmp.is_file() and path.is_file() and path.samefile(tmp):
             path.unlink()
         tmp.unlink(missing_ok=True)
-        if path.parent.name.startswith("design_") and not any(path.parent.iterdir()):
+        if path.parent.name.startswith("design_") and path.parent.is_dir() and not any(path.parent.iterdir()):
             path.parent.rmdir()
     store.delete(marker)
 
@@ -319,14 +319,16 @@ def _publish(files, entries, profiles, remove):
 
 def _import(manifest, project, paths, name):
     root = settings.OUT
-    target = settings.ROOT / "books" / name
+    target = library.existing_book(name)
     raw = paths["source.fb2"].read_bytes()
-    if target.exists() or name.casefold() in {b.casefold() for b in library.books()}:
+    reuse = library.hidden_match(target, raw)
+    if (target.exists() and not reuse) or name.casefold() in {b.casefold() for b in library.books()}:
         return dict(conflict=True, name=name)
     if target.with_suffix(".json").exists():
         raise ValueError("Найден внешний словарь. Выберите другое имя.")
     mapping, profiles, files = _profiles(project, paths)
-    files[target] = paths["source.fb2"]
+    if not reuse:
+        files[target] = paths["source.fb2"]
     rules = project["rules"]
     lexicons = project["lexicons"]
     local = lexicons["book"]
@@ -354,7 +356,7 @@ def _import(manifest, project, paths, name):
     options = project["options"]
     if options.get("voice") in mapping:
         options["voice"] = mapping[options["voice"]]
-    _publish(files, entries, profiles, [])
+    _publish(files, entries, profiles, [library.hidden_file(name)])
     settings.load_voices()
     return dict(name=name, options=options)
 

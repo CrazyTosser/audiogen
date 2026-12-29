@@ -19,12 +19,32 @@ from prosody import rows as speech_rows
 SCENE_TITLE = "Разделитель сцен"
 
 
+def hidden_file(name):
+    return settings.OUT / "hidden" / (sha256(name.encode()).hexdigest() + ".json")
+
+
+def hidden_match(path, raw):
+    digest = store.get(hidden_file(path.name), readonly=True)
+    return bool(digest and digest == sha256(raw).hexdigest() and path.is_file()
+                and sha256(path.read_bytes()).hexdigest() == digest)
+
+
+def existing_book(name):
+    if name.casefold() == "demo.fb2" and Path("demo.fb2").is_file():
+        return Path("demo.fb2")
+    return settings.ROOT / "books" / name
+
+
 def books():
-    return {
-        p.name: p
-        for p in [Path("demo.fb2"), *sorted((settings.ROOT / "books").glob("*.fb2"))]
-        if p.is_file()
-    }
+    hidden = store.documents(settings.OUT / "hidden", "*", readonly=True)
+    result = {}
+    for path in [Path("demo.fb2"), *sorted((settings.ROOT / "books").glob("*.fb2"))]:
+        if not path.is_file():
+            continue
+        digest = hidden.get(hidden_file(path.name))
+        if not digest or sha256(path.read_bytes()).hexdigest() != digest:
+            result[path.name] = path
+    return result
 
 
 MAX_BOOK = 64 * 1024 * 1024
@@ -126,10 +146,10 @@ def import_book(name, raw, emit):
     library = settings.ROOT / "books"
     library.mkdir(parents=True, exist_ok=True)
     name = name[:-4] + ".fb2"
-    target = library / name
+    target = existing_book(name)
 
     def check_name():
-        if target.exists() or name.casefold() in {b.casefold() for b in books()}:
+        if (target.exists() and not hidden_match(target, raw)) or name.casefold() in {b.casefold() for b in books()}:
             raise ValueError(
                 "Книга с таким именем уже есть. Выберите её в списке или переименуйте файл."
             )
@@ -173,7 +193,10 @@ def import_book(name, raw, emit):
         raise ValueError("В книге нет текста для озвучки")
     with runtime.lock:
         check_name()
-        store.put_many(entries)
+        if hidden_match(target, raw):
+            store.put_many(entries, remove=[hidden_file(name)])
+            return dict(name=name, titles=titles)
+        store.put_many(entries, remove=[hidden_file(name)])
         with tempfile.NamedTemporaryFile(dir=library, delete=False) as tmp:
             tmp.write(raw)
         try:
