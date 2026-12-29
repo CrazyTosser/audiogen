@@ -3,6 +3,7 @@ import { chooseTake, stopListening, listenContext, locked, generate } from '../e
 import { comparisonInputs, comparison, compareTakes, closeComparison } from '../comparison.js'
 import { pauseOtherPlayers } from '../playback.js'
 import { cancelJob } from '../queue.js'
+import { structureBlocked, applyStructure, insertAt } from '../structure.js'
 import { computed, ref, onMounted, onUnmounted, watch } from '../vue.js'
 
 function edit(row, input) {
@@ -75,6 +76,19 @@ export default {
         >
           а́ Ударение
         </button>
+        <details class="action-menu" @pointerdown="remember" @keydown.enter="remember" @keydown.space="remember">
+          <summary :aria-label="'Меню фрагмента '+(i+1)">Фрагмент</summary>
+          <div>
+            <small v-if="structureBlocked">{{structureBlocked}}</small>
+            <button class="split-row" :disabled="!!structureBlocked"
+                    @click="applyStructure({kind:'split', indices:[i], offset})">Разделить по курсору</button>
+            <button :disabled="!!structureBlocked" @click="insertAt(i,'before')">Вставить выше</button>
+            <button class="insert-after" :disabled="!!structureBlocked" @click="insertAt(i,'after')">Вставить ниже</button>
+            <button :disabled="!!structureBlocked" @click="applyStructure({kind:'duplicate', indices:[i]})">Дублировать</button>
+            <button class="delete-row" :disabled="!!structureBlocked || model.drafts.length===1"
+                    @click="applyStructure({kind:'delete', indices:[i]})">Удалить фрагмент</button>
+          </div>
+        </details>
       </div>
       <textarea
         ref="text"
@@ -170,6 +184,7 @@ export default {
   emits: ['word'],
   setup(props, { emit }) {
     const card = ref(null),
+      offset = ref(0),
       text = ref(null),
       player = ref(null)
     let elements
@@ -188,6 +203,10 @@ export default {
     const inputs = computed(() => comparisonInputs(model.state, model.drafts, props.i))
     return {
       voiceLabel, builtinVoices, designed, inputs, compareTakes, closeComparison,
+      structureBlocked, applyStructure, insertAt, offset,
+      remember(event) {
+        if (event.target.closest('summary')) offset.value = text.value.selectionStart
+      },
       personal: computed(() => designedVoices.value.filter(
         id => id !== model.state.voice || id === model.state.rows[props.i].speaker,
       )),

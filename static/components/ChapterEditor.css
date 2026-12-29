@@ -31,6 +31,13 @@
 #continuous {
   width: auto;
 }
+#insertText {
+  width: 100%;
+  display: block;
+  padding: 8px;
+  margin-top: 6px;
+  font: 18px/1.45 Georgia;
+}
 .fragment-tools, .filters {
   display: flex;
   flex-wrap: wrap;

@@ -5,6 +5,7 @@ import {
   generate, locked,
 } from '../editor.js'
 import FragmentRow from './FragmentRow.js'
+import { applyStructure, insertion, structureBlocked } from '../structure.js'
 
 export default {
   name: 'ChapterEditor',
@@ -96,12 +97,30 @@ export default {
         @word="$emit('contextmenu',$event)"
       ></fragment-row>
     </div>
+    <dialog id="insertDialog" ref="insertDialog" aria-labelledby="insertTitle"
+            @keydown.esc.prevent.stop="insertDialog.close()">
+      <h2 id="insertTitle">Вставить {{insertion.side==='before' ? 'выше' : 'ниже'}} № {{insertion.index+1}}</h2>
+      <label>Текст нового фрагмента
+        <textarea id="insertText" rows="4" v-model="insertion.text"></textarea>
+      </label>
+      <p>{{[...insertion.text].length}} / 240 · Голос исходного фрагмента</p>
+      <div class="line">
+        <button @click="insertDialog.close()">Отмена</button>
+        <button class="primary" id="insertConfirm" @click="confirmInsert"
+                :disabled="!!structureBlocked || !insertion.text.trim() || [...insertion.text].length>240">Вставить</button>
+      </div>
+    </dialog>
   `,
   emits: ['contextmenu'],
   components: { FragmentRow },
   setup(_, { expose }) {
     const settings = ref(null)
     const search = ref(null)
+    const insertDialog = ref(null)
+    function confirmInsert() {
+      insertDialog.value.close()
+      applyStructure({ kind: 'insert', indices: [insertion.index], side: insertion.side, text: insertion.text })
+    }
     function jump(id) {
       const { indices } = filters.value.find(f => f.id === id)
       showAll()
@@ -114,7 +133,13 @@ export default {
       const key = e.key.toLowerCase()
       const index = model.currentRow
       const inRow = e.target.closest('.fragment-row')
-      if (e.ctrlKey && !e.shiftKey && (key === 's' || key === 'ы')) {
+      if (e.ctrlKey && e.shiftKey && key === 'enter' && inRow && e.target.tagName === 'TEXTAREA') {
+        applyStructure({kind: 'split', indices: [index], offset: e.target.selectionStart})
+      } else if (e.ctrlKey && !e.shiftKey && ['z', 'я', 'y', 'н'].includes(key) &&
+          !e.target.closest('textarea,input,select,[contenteditable]')) {
+        const kind = ['z', 'я'].includes(key) ? 'undo' : 'redo'
+        if (state.value[kind+'Depth']) applyStructure({kind})
+      } else if (e.ctrlKey && !e.shiftKey && (key === 's' || key === 'ы')) {
         if (!model.drafts.every((_, i) => locked(i))) checkpoint()
       } else if (e.ctrlKey && (key === 'f' || key === 'а') && e.target.closest('#main, footer')) {
         search.value.focus()
@@ -138,6 +163,7 @@ export default {
       ? model.drafts.map(row => row.speaker || model.voice) : [model.voice])
     return {
       model, state, ready, clearAudio, restore, settings, search, filters, visible, showAll, jump,
+      insertDialog, insertion, confirmInsert, structureBlocked,
       profiles: { stable: 'Стабильная', narrator: 'Дикторская', expressive: 'Художественная' },
       hasDesigned: computed(() => voices.value.some(designed)),
       onlyDesigned: computed(() => voices.value.every(designed)),

@@ -94,6 +94,65 @@ class PreviewTests(QueueCase):
             with self.assertRaisesRegex(ValueError, "Границы глав"):
                 api.dispatch(action, dict(token, prepareChapters=[2]))
 
+    def test_legacy_recovery_requires_unique_complete_match(self):
+        second = projects.open_chapter(dict(self.state, chapter=2))
+        folder = self.root / second["id"]
+        first = projects.load(self.folder)
+        last = projects.load(folder)
+        first.pop("normalization")
+        last.pop("normalization")
+        first["rows"] = [dict(text="Другой раздел.", gap=0)]
+        projects.save(self.folder, first)
+        projects.save(folder, last)
+        _, report = self.preview()
+        self.assertEqual([c["blocked"] for c in report["chapters"]], [True, False])
+
+        # Одно совпадение при расхождении остального текста не закрывает диапазон.
+        projects.save(folder, dict(last, rows=last["rows"][:1]))
+        self.assertTrue(self.preview()[1]["chapters"][1]["blocked"])
+
+        # Одинаковые сохранённые главы не дают уникального соответствия.
+        projects.save(folder, last)
+        projects.save(self.folder, dict(first, rows=last["rows"]))
+        self.assertTrue(self.preview()[1]["chapters"][1]["blocked"])
+
+        # Дубликат последовательности в текущем разбиении тоже неоднозначен.
+        projects.save(self.folder, first)
+        with patch.object(library, "fresh_rows", return_value=(last["rows"], [0, 1])):
+            self.assertTrue(self.preview()[1]["chapters"][1]["blocked"])
+
+    def test_legacy_recovery_requires_two_distinct_unique_edges(self):
+        second = projects.open_chapter(dict(self.state, chapter=2))
+        folder = self.root / second["id"]
+        first = projects.load(self.folder)
+        last = projects.load(folder)
+        first.pop("normalization")
+        last.pop("normalization")
+
+        def rows(text):
+            return [dict(text=word, gap=0) for word in text.split()]
+
+        def blocked(old, new, *, other_saved="иная", other_fresh="первая"):
+            projects.save(self.folder, dict(first, rows=rows(other_saved)))
+            projects.save(folder, dict(last, rows=rows(old)))
+            versions = [(rows(s), list(range(len(s.split())))) for s in (other_fresh, new)]
+            with patch.object(library, "fresh_rows", side_effect=versions):
+                _, report = self.preview()
+            self.assertTrue(report["chapters"][0]["blocked"])
+            return report["chapters"][1]["blocked"]
+
+        old, new = "а б старая в г", "а б новая часть в г"
+        self.assertFalse(blocked(old, new))
+        self.assertTrue(blocked(old, "а б новая в д"))
+        self.assertTrue(blocked(old, "д б новая в г"))
+        self.assertTrue(blocked("а б в", "а б новая б в"))
+        self.assertTrue(blocked("а б старая б в", "а б в"))
+        for duplicate in ("а б", "в г"):
+            self.assertTrue(blocked(old, new, other_saved="иначе " + duplicate))
+            self.assertTrue(blocked(old, new, other_fresh="иначе " + duplicate))
+        self.assertTrue(blocked(old, "а б новая а б в г"))
+        self.assertTrue(blocked("а б в г старая в г", new))
+
     def test_boundary_report(self):
         from studio_app import renormalization
 

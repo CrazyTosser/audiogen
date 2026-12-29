@@ -20,6 +20,11 @@ from studio_app import projects, runtime, server, settings, synthesis
     os.getenv("AUDIOGEN_CHROME"), "Set AUDIOGEN_CHROME to the Chrome executable"
 )
 class StudioUI(unittest.TestCase):
+    def test_compact(self):
+        for width in (1280, 800):
+            with self.subTest(width=width):
+                self.run_studio(width, "compact_ui.js", expected_renders=0)
+
     def test_components(self):
         for width in (1280, 800):
             with self.subTest(width=width):

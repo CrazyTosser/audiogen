@@ -4,6 +4,7 @@ import { nextTick, ref, reactive } from '../vue.js'
 import { chapterList, loadBook } from '../library.js'
 import RenormalizationDialog from './RenormalizationDialog.js'
 import BatchDialog from './BatchDialog.js'
+import ProjectDialog from './ProjectDialog.js'
 import VoiceDialog from './VoiceDialog.js'
 
 export default {
@@ -35,14 +36,18 @@ export default {
         <summary>Меню книги</summary>
         <div>
           <button id="add" @click="picker.click()">Добавить FB2 / FB2.ZIP</button>
+          <button id="importProject" @click="project.show('import')">Импорт проекта</button>
+          <button id="exportProject" @click="project.show('export')">Выгрузить проект</button>
           <button id="renorm" @click="renorm.show()" :disabled="!model.book">Повторная нормализация</button>
           <button id="batch" @click="batch.show()" :disabled="!model.state">Озвучить главы…</button>
+          <button id="removeProject" class="cancel" @click="project.show('remove')">Удалить книгу</button>
         </div>
       </details>
     </nav>
     <section v-else-if="!model.busy" class="empty-library">
       <h1>В библиотеке пока нет книг</h1>
       <button id="add" @click="picker.click()" class="primary">Добавить FB2 / FB2.ZIP</button>
+      <button id="importProject" @click="project.show('import')">Импорт проекта</button>
     </section>
     <input id="file" ref="picker" @change="importFile" type="file" accept=".fb2,.fb2.zip" hidden />
     <div id="batchReport" :hidden="!report" class="line">
@@ -72,10 +77,12 @@ export default {
     <renormalization-dialog ref="renorm"></renormalization-dialog>
     <batch-dialog ref="batch" @report="report=$event"></batch-dialog>
     <voice-dialog ref="switcher"></voice-dialog>
+    <project-dialog ref="project" @changed="report=null"></project-dialog>
   `,
-  components: { RenormalizationDialog, BatchDialog, VoiceDialog },
+  components: { RenormalizationDialog, BatchDialog, VoiceDialog, ProjectDialog },
   setup(_, { expose }) {
     const batch = ref(null),
+      project = ref(null),
       renorm = ref(null),
       switcher = ref(null),
       voiceSelect = ref(null),
@@ -203,6 +210,6 @@ export default {
         return 'Выбран голос ' + voiceLabel(next)
       })
     }
-    return { model, voiceLabel, builtinVoices, designedVoices, voiceSelect, titles, batch, renorm, switcher, picker, report, upload, importFile, navigate, changeVoice, openFailure }
+    return { model, project, voiceLabel, builtinVoices, designedVoices, voiceSelect, titles, batch, renorm, switcher, picker, report, upload, importFile, navigate, changeVoice, openFailure }
   },
 }
