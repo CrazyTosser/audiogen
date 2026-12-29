@@ -6,6 +6,10 @@ DEFAULTS = dict(
 )
 
 
+def fragment_pause(text):
+    return "sentence" if text.rstrip('»”")').endswith((".", "!", "?", "…")) else "clause"
+
+
 def rows(lines, rules, pauses=None, on_line=None, on_title=None, on_block=None):
     timings = DEFAULTS | (pauses or {})
     previous = None
@@ -26,11 +30,7 @@ def rows(lines, rules, pauses=None, on_line=None, on_title=None, on_block=None):
             if previous:
                 last, role, block = previous
                 if block == number:
-                    gap = (
-                        "sentence"
-                        if last.rstrip('»”")').endswith((".", "!", "?", "…"))
-                        else "clause"
-                    )
+                    gap = fragment_pause(last)
                 elif "title" in (role, kind):
                     gap = "title"
                 elif "dialogue" in (role, kind):

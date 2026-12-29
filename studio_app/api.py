@@ -2,7 +2,7 @@ import io
 from hashlib import sha256
 
 import neural
-from . import runtime
+from . import runtime, structure
 from . import settings, store, voice_design
 from .lexicon import apply_accents, edit_accent
 from .library import SCENE_TITLE, books, normalized_rows, prepared
@@ -355,6 +355,9 @@ def dispatch(action, data):
                 for i, r in enumerate(new)
             ]
             for original, row in zip(rows, updated):
+                for field in ("origin", "between"):
+                    if field in original:
+                        row[field] = original[field]
                 if original.get("scene_after"):
                     row["scene_after"] = True
             if occupied and (
@@ -370,42 +373,10 @@ def dispatch(action, data):
                 raise ValueError(
                     "Нельзя менять занятые фрагменты или объединять строки во время озвучки."
                 )
-            if "merge" in data:
-                indices = data["merge"]
-                if (
-                    not isinstance(indices, list)
-                    or not 2 <= len(indices) <= len(rows)
-                    or not all(type(i) is int and 0 <= i < len(rows) for i in indices)
-                    or any(b != a + 1 for a, b in zip(indices, indices[1:]))
-                ):
-                    raise ValueError("Выберите соседние фрагменты.")
-                start, end = indices[0], indices[-1]
-                texts = [updated[i]["text"].strip() for i in indices]
-                for i in range(len(texts) - 1):
-                    if texts[i][-1].isalnum() and texts[i + 1][0].isupper():
-                        texts[i] += "."
-                merged = " ".join(texts)
-                if len(merged) > 240:
-                    raise ValueError(
-                        f"После объединения {len(merged)} символов. Максимум 240."
-                    )
-                base = state.get("normalization")
-                if base:
-                    group = base["rows"][start:end + 1]
-                    parts = [part for row in group if row for part in row.get("parts", [row])]
-                    combined = {"parts": parts} if all(group) else None
-                    base["rows"][start:end + 1] = [combined]
-                    if base.get("ranges"):
-                        base["ranges"][start:end + 1] = [None]
-                updated[start : end + 1] = [
-                    dict(
-                        updated[end],
-                        text=merged,
-                        slot=updated[start]["slot"],
-                        speaker=updated[start]["speaker"],
-                    )
-                ]
             state["rows"] = updated
+            if "merge" in data:
+                state = structure.edit_state(state, dict(kind="merge", indices=data["merge"]))
+                updated = state["rows"]
             apply_accents(state)
             if data.get("checkpoint"):
                 state["checkpoint"] = updated
