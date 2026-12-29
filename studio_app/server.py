@@ -196,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.startswith("/project-download/"):
+            from . import transfer_api
+            return transfer_api.download(self, path.split("/")[-1])
         if path == "/progress":
             return self.stream_progress()
         sample = re.fullmatch(r"/voice-design/([a-f0-9]{32})/([a-f0-9]{32})[.]wav", path)
