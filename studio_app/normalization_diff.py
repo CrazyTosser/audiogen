@@ -81,11 +81,116 @@ def _spans(old, new):
         yield a, len(old), b, len(new)
 
 
+def _manual_base(state):
+    """Идентификаторы origin нумеруют исходные строки до склейки."""
+    saved = state.get("normalization") or {}
+    base, ranges = [], []
+    blocks = saved.get("ranges") or []
+    for i, row in enumerate(saved.get("rows", [])):
+        if not row:
+            return [], []
+        parts = row.get("parts", [row])
+        base.extend(parts)
+        ranges.extend([blocks[i] if i < len(blocks) else None] * len(parts))
+    return base, ranges
+
+
+def _manual_regions(work, base, old_ranges, fresh, ranges):
+    # Граница внутри склейки не годится для независимого применения.
+    inside = {n for row in work if row["origin"]
+              for n in range(row["origin"][0] + 1, row["origin"][-1] + 1)}
+    pending = None
+    for a, end, b, stop in _regions(old_ranges, ranges):
+        old = [r["text"] for r in base[a:end]]
+        new = [r["text"] for r in fresh[b:stop]]
+        for x, y, u, v in _spans(old, new):
+            if pending is None:
+                pending = a + x, b + u
+            if a + y not in inside:
+                yield pending[0], a + y, pending[1], b + v
+                pending = None
+
+
+def _manual_changes(state, fresh, ranges):
+    work = state["rows"]
+    base, blocks = _manual_base(state)
+    deleted = set(state.get("deletedOrigins", []))
+    known = {n for row in work for n in row.get("origin", [])}
+    if (not base or known | deleted != set(range(len(base))) or known & deleted
+            or any("origin" not in row for row in work)):
+        # Не приписываем старым проектам утраченную привязку.
+        if _signature(work) == _signature(fresh):
+            return []
+        return [dict(id="0", kind="unknown", selected=False, start=0, end=len(work),
+                     freshStart=0, freshEnd=len(fresh), before=None, working=work,
+                     fresh=fresh, ranges=ranges, resetOrigins=True)]
+    changes = []
+    pos = 0
+    for a, end, b, stop in _manual_regions(work, base, blocks, fresh, ranges):
+        while pos < len(work) and not work[pos]["origin"]:
+            pos += 1
+        i = j = pos
+        while pos < len(work):
+            ids = work[pos]["origin"]
+            if ids and ids[0] >= end:
+                break
+            pos += 1
+            if ids:
+                j = pos
+        before, current, update = base[a:end], work[i:j], fresh[b:stop]
+        if _signature(update) in (_signature(before), _signature(current)):
+            continue
+        if _signature(current) != _signature(before) or deleted.intersection(range(a, end)):
+            kind = "conflict"
+        elif len(current) == len(update) == 1:
+            kind = "replace"
+        else:
+            kind = "structure"
+        changes.append(dict(
+            id=str(len(changes)), kind=kind, selected=kind == "replace",
+            start=i, end=j, freshStart=b, freshEnd=stop, sourceStart=a, sourceEnd=end,
+            before=before, working=current, fresh=update, ranges=ranges[b:stop],
+            previous=work[i - 1]["text"] if i else "",
+            next=work[j]["text"] if j < len(work) else "",
+        ))
+    return changes
+
+
+def _rebind(result, change, count):
+    """Сдвигаем ссылки после замены диапазона исходных строк, включая места вставок."""
+    a, end = change["sourceStart"], change["sourceEnd"]
+    ids = list(range(a, a + count))
+    delta = count - (end - a)
+
+    def remap(numbers):
+        new = []
+        for n in numbers:
+            if n < a:
+                new.append(n)
+            elif n >= end:
+                new.append(n + delta)
+            else:
+                new.extend(ids)
+        return list(dict.fromkeys(new))
+
+    excluded = [n for n in result.get("deletedOrigins", []) if not a <= n < end]
+    result["deletedOrigins"] = remap(excluded)
+    start, stop = change["start"], change["end"]
+    for i, row in enumerate(result["rows"]):
+        if not start <= i < stop:
+            row["origin"] = remap(row["origin"])
+        if "between" in row:
+            row["between"] = [remap(side) if side else side for side in row["between"]]
+    return ids
+
+
 def compare(state: dict, fresh: list, ranges: list | None) -> list[dict]:
     working = state["rows"]
     base, old_ranges = _base(state)
     complete = all(base)
     ranges = ranges or [None] * len(fresh)
+    if state.get("_manual_layout") or any("origin" in row for row in working):
+        return _manual_changes(state, fresh, ranges)
     changes = []
     for a, end, b, stop in _regions(old_ranges, ranges):
         # У объединённой строки нет единственной исходной реплики.
@@ -143,7 +248,8 @@ def resolve(state: dict, changes: list, choices: dict) -> dict:
     rows = result["rows"]
     for i, row in enumerate(rows):
         row.setdefault("slot", i)
-    base, ranges = _base(result)
+    manual = any("sourceStart" in change for change in changes)
+    base, ranges = _manual_base(result) if manual else _base(result)
     for change in reversed(changes):
         choice = choices.get(change["id"], {"mode": "keep"})
         if not isinstance(choice, dict):
@@ -157,6 +263,31 @@ def resolve(state: dict, changes: list, choices: dict) -> dict:
         span = slice(change["start"], change["end"])
         current = rows[span]
         fresh = deepcopy(change["fresh"])
+        if manual:
+            source = slice(change["sourceStart"], change["sourceEnd"])
+            ids = _rebind(result, change, len(fresh))
+            base[source] = fresh
+            ranges[source] = change["ranges"]
+            result["_manual_layout"] = True
+            if mode == "edit":
+                _edit(current, choice["texts"])
+                for row in current:
+                    row["origin"] = ids
+            elif len(current) == len(fresh) == 1:
+                row = current[0]
+                row.pop("spoken", None)
+                row.pop("scene_after", None)
+                row.update(fresh[0], origin=ids)
+            else:
+                result.setdefault("_replaced_slots", []).extend(r["slot"] for r in current)
+                rows[span] = [dict(row, origin=[n]) for row, n in zip(fresh, ids)]
+            continue
+        if change.get("resetOrigins"):
+            result.pop("_manual_layout", None)
+            result.pop("deletedOrigins", None)
+            for row in current:
+                row.pop("origin", None)
+                row.pop("between", None)
         if mode == "edit":
             _edit(current, choice["texts"])
             if len(current) != len(fresh):

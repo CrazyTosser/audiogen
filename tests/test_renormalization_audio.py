@@ -115,3 +115,69 @@ class AudioImpact(QueueCase):
             future.result(timeout=10)
         self.assertTrue(projects.view(self.folder, projects.load(self.folder))["compiled"])
         self.assertEqual(download(), 200)
+
+
+class PartialApply(QueueCase):
+    def preview(self):
+        from studio_app import library, renormalization
+
+        original = library.fresh_rows
+
+        def fresh(*args, **kwargs):
+            rows, ranges = original(*args, **kwargs)
+            rows[0]["text"] += "!"
+            return rows, ranges
+
+        with patch.object(library, "fresh_rows", fresh), patch.object(
+            runtime.background, "submit", side_effect=lambda fn, *args: fn(*args)
+        ):
+            token = renormalization.dispatch("renorm-start", self.state)
+            report = renormalization.dispatch("renorm-status", token)
+        self.addCleanup(renormalization._sessions.pop, token["token"], None)
+        self.assertEqual(report["status"], "ready", report)
+        return token, report["chapters"]
+
+    def test_partial_apply(self):
+        from studio_app import renormalization as renorm
+
+        second = projects.open_chapter(dict(self.state, chapter=2))
+        folder = self.root / second["id"]
+        blocked = projects.load(self.folder)
+        blocked["normalization"]["source"] = "changed"
+        projects.save(self.folder, blocked)
+        self.record_chapter()
+        before = {p: p.read_bytes() for p in self.folder.glob("*.wav")}
+        token, chapters = self.preview()
+        first, last = chapters
+        self.assertTrue(first["blocked"])
+        self.assertFalse(last["blocked"])
+        choice = {last["changes"][0]["id"]: {"mode": "replace"}}
+        for payload in [dict(choices={"1": choice, "2": choice}), dict(prepareChapters=[1])]:
+            with self.assertRaises(ValueError):
+                renorm.dispatch("renorm-apply", dict(token, **payload))
+        payload = dict(token, choices={"2": choice})
+        renorm.dispatch("renorm-apply", payload)
+        self.assertTrue(projects.load(folder)["rows"][0]["text"].endswith("!"))
+        self.assertEqual(projects.load(self.folder), blocked)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.folder.glob("*.wav")})
+
+    def test_history_confirmation_and_version(self):
+        from studio_app import history, renormalization as renorm, structure
+
+        old = projects.load(self.folder)
+        after = structure.edit_state(old, dict(kind="delete", indices=[1]))
+        state = history.commit(self.folder, old, after)
+        token, chapters = self.preview()
+        choice = {chapters[0]["changes"][0]["id"]: {"mode": "replace"}}
+        payload = dict(token, choices={"1": choice})
+        self.assertEqual(renorm.dispatch("renorm-estimate", payload)["historyLoss"], 1)
+        with self.assertRaisesRegex(ValueError, "истори"):
+            renorm.dispatch("renorm-apply", payload)
+        self.assertEqual(history.summary(self.folder)["undoDepth"], 1)
+        projects.save(self.folder, dict(state, version=state["version"] + 1))
+        with self.assertRaisesRegex(ValueError, "изменились"):
+            renorm.dispatch("renorm-apply", dict(payload, confirmHistory=True))
+        token, _ = self.preview()
+        renorm.dispatch("renorm-apply", dict(payload, **token, confirmHistory=True))
+        self.assertEqual(history.summary(self.folder)["undoDepth"], 0)
+        self.assertEqual(len(projects.load(self.folder)["rows"]), 1)

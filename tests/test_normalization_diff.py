@@ -129,3 +129,33 @@ class NormalizationDiffTests(unittest.TestCase):
         for choice in [accept(change), {"x": {"mode": "keep"}}, accept(change, mode="replace", texts=["б"])]:
             with self.assertRaises(ValueError):
                 resolve(state, [change], choice)
+
+    def test_manual_origins(self):
+        from studio_app.structure import edit_state
+
+        for cmd in [
+            dict(kind="split", indices=[0], offset=3),
+            dict(kind="insert", indices=[0], side="after", text="Вставка"),
+            dict(kind="duplicate", indices=[0]),
+            dict(kind="delete", indices=[0]),
+            dict(kind="merge", indices=[0, 1]),
+        ]:
+            with self.subTest(kind=cmd["kind"]):
+                state = project("раз два", "три", "четыре", blocks=[0, 1, 2])
+                edited = edit_state(state, cmd)
+                fresh = rows("раз два", "три", "четыре")
+                self.assertEqual(compare(edited, fresh, [0, 1, 2]), [])
+                fresh[-1]["text"] = "четвёртый"
+                change, = compare(edited, fresh, [0, 1, 2])
+                self.assertTrue(change["selected"])
+                result = resolve(edited, [change], accept(change))
+                self.assertEqual([r["text"] for r in result["rows"][:-1]],
+                                 [r["text"] for r in edited["rows"][:-1]])
+                self.assertEqual(compare(result, fresh, [0, 1, 2]), [])
+                if cmd["kind"] in ("split", "delete", "merge"):
+                    fresh[0]["text"] = "начало"
+                    conflict, = compare(result, fresh, [0, 1, 2])
+                    self.assertEqual(conflict["kind"], "conflict")
+                    self.assertFalse(conflict["selected"])
+                    accepted = resolve(result, [conflict], accept(conflict))
+                    self.assertEqual(compare(accepted, fresh, [0, 1, 2]), [])

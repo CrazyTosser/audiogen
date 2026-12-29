@@ -10,7 +10,7 @@ from threading import RLock, Timer
 
 from audiogen import chapters
 from preparation import dictionary
-from . import library, projects, queue_store, runtime, settings, store
+from . import history, library, projects, queue_store, runtime, settings, store
 from .lexicon import apply_accents, dictionaries
 from .normalization_diff import compare, resolve
 
@@ -79,6 +79,23 @@ def boundary_report(items, path, voice, rules, digest):
     return sorted(issues, key=lambda issue: issue["chapter"])
 
 
+def _boundaries(items, path, voice, rules, digest):
+    issues = boundary_report(items, path, voice, rules, digest)
+    invalid = {issue["chapter"] for issue in issues}
+    blocked = set()
+    uncertain = False
+    for n, item in items.items():
+        state = item["state"] or {}
+        original = (state.get("normalization") or {}).get("source")
+        if n in invalid:
+            uncertain = True
+        elif original and original == item["meta"]["source"]:
+            uncertain = False
+        if uncertain:
+            blocked.add(n)
+    return issues, blocked
+
+
 def _calculate(book, voice, token):
     inputs = _inputs(book, voice)
     path, raw, rules, cache, _ = inputs
@@ -105,6 +122,8 @@ def _calculate(book, voice, token):
         with runtime.lock:
             state = store.get(folder / "state.json", readonly=True)
             saved = store.get(cached, readonly=True)
+            saved_meta = store.get(cached.with_suffix(".source"), readonly=True)
+            depth = history.summary(folder) if state else None
             audio = _audio(folder) if state else None
         changes = []
         if state:
@@ -118,14 +137,19 @@ def _calculate(book, voice, token):
         report.append(dict(chapter=n, changes=changes, unopened=state is None,
                            prepare=state is None and fresh != saved))
         items[n] = dict(folder=folder, state=state, audio=audio, fresh=fresh, meta=meta,
-                        cached=cached, saved=saved, changes=changes,
+                        cached=cached, saved=saved, changes=changes, depth=depth, saved_meta=saved_meta,
                         title=titles[0][:70] if titles else "")
         with _lock:
             job["done"] = n
 
-    issues = boundary_report(items, path, voice, rules, digest)
+    issues, blocked = _boundaries(items, path, voice, rules, digest)
+    for chapter in report:
+        chapter["blocked"] = chapter["chapter"] in blocked
+        if chapter["blocked"]:
+            chapter.update(changes=[], prepare=False)
     with _lock:
-        job.update(status="ready", chapters=report, inputs=inputs, items=items, issues=issues)
+        job.update(status="ready", chapters=report, inputs=inputs, items=items,
+                   issues=issues, blocked=blocked)
 
 
 def preview(book, voice, token):
@@ -138,11 +162,11 @@ def preview(book, voice, token):
 
 
 def _selection(job, choices, prepare):
-    if job["issues"]:
-        raise ValueError("Границы глав не подтверждены. Проверьте подробности сравнения.")
     items = job["items"]
     if not isinstance(choices, dict) or not isinstance(prepare, list):
         raise ValueError("Некорректный выбор.")
+    if any(n in prepare or str(n) in choices for n in job["blocked"]):
+        raise ValueError("Границы глав не подтверждены. Проверьте подробности сравнения.")
     allowed = {str(n): n for n, item in items.items() if item["changes"]}
     if choices.keys() - allowed.keys() or any(
         type(n) is not int or n not in items or not job["chapters"][n - 1]["prepare"]
@@ -165,9 +189,18 @@ def _selection(job, choices, prepare):
 def _plan(job, choices, prepare, *, saving):
     selected = _selection(job, choices, prepare)
     entries = {}
-    totals = dict(chapters=len(selected), rerecord=0, missing=0, rebuild=0, warnings=[])
-    if saving and _inputs(job["book"], job["voice"]) != job["inputs"]:
-        raise ValueError(_STALE)
+    remove = []
+    totals = dict(chapters=len(selected), rerecord=0, missing=0, rebuild=0, warnings=[], historyLoss=0)
+    if saving:
+        inputs = _inputs(job["book"], job["voice"])
+        if inputs != job["inputs"]:
+            raise ValueError(_STALE)
+        path, raw, rules, _, _ = inputs
+        current = {n: dict(item, state=store.get(item["folder"] / "state.json", readonly=True))
+                   for n, item in job["items"].items()}
+        _, blocked = _boundaries(current, path, job["voice"], rules, sha256(raw))
+        if blocked.intersection(selected):
+            raise ValueError(_STALE)
     queued = set()
     if saving and (settings.OUT / "queue.sqlite").is_file():
         queued = set(queue_store.folders(settings.OUT))
@@ -176,15 +209,22 @@ def _plan(job, choices, prepare, *, saving):
         folder, state, cached = item["folder"], item["state"], item["cached"]
         target = folder / "state.json"
         if saving:
-            if folder in queued or folder.name in runtime.busy or folder.name in runtime.pending_runs:
+            if (folder in queued or folder.name in runtime.busy or folder.name in runtime.batches
+                    or folder.name in runtime.pending_runs):
                 raise ValueError(f"Глава {n} в очереди или озвучивается.")
             if (store.get(target, readonly=True) != state
                     or store.get(cached, readonly=True) != item["saved"]
+                    or store.get(cached.with_suffix(".source"), readonly=True) != item["saved_meta"]
+                    or (state and history.summary(folder) != item["depth"])
+                    or store.get(folder / "history-publish.json", readonly=True)
                     or (state and _audio(folder) != item["audio"])):
                 raise ValueError(_STALE)
         entries[cached] = item["fresh"]
         entries[cached.with_suffix(".source")] = item["meta"]
         if group:
+            depth = item["depth"]
+            totals["historyLoss"] += depth["undoDepth"] + depth["redoDepth"]
+            remove.append(folder / "history.json")
             proposed = resolve(state, item["changes"], group)
             proposed["normalization"]["source"] = item["meta"]["source"]
             impact = projects.audio_impact(folder, state, proposed)
@@ -192,7 +232,7 @@ def _plan(job, choices, prepare, *, saving):
             for key in ("rerecord", "missing", "rebuild"):
                 totals[key] += impact[key]
             totals["warnings"].extend(f"Глава {n}. {msg}" for msg in impact["warnings"])
-    return totals, entries
+    return totals, entries, remove
 
 
 def dispatch(action, data):
@@ -223,14 +263,19 @@ def dispatch(action, data):
     choices = data.get("choices", {})
     prepare = data.get("prepareChapters", [])
     if action == "renorm-estimate":
-        return _plan(job, choices, prepare, saving=False)[0]
+        with runtime.lock:
+            return _plan(job, choices, prepare, saving=False)[0]
     if action != "renorm-apply":
         raise ValueError("Неизвестное действие.")
     with runtime.lock:
-        totals, entries = _plan(job, choices, prepare, saving=True)
+        totals, entries, remove = _plan(job, choices, prepare, saving=True)
+        if totals["historyLoss"] and data.get("confirmHistory") is not True:
+            raise ValueError("Подтвердите удаление истории изменяемых глав.")
         with _lock:
             if token not in _sessions:
                 raise ValueError("Просмотр завершён.")
-            store.put_many(entries)
+            store.put_many(entries, remove=remove)
             del _sessions[token]
+        if totals["historyLoss"]:
+            history.collect()
         return totals

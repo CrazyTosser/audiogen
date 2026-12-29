@@ -42,7 +42,7 @@ export default {
         <progress :max="total || 1" :value="total ? done : null"></progress>
       </p>
       <template v-if="ready && issues.length">
-        <p role="alert">Границы глав не подтверждены. Применение изменений недоступно.</p>
+        <p role="alert">Для части глав границы не подтверждены. Эти главы останутся без изменений.</p>
         <details>
           <summary>Подробнее ({{issues.length}})</summary>
           <ol class="renorm-list">
@@ -53,12 +53,12 @@ export default {
           </ol>
         </details>
       </template>
-      <template v-else-if="ready">
-        <p>Всего глав {{chapters.length}} · С изменениями {{changed}} · Без изменений {{chapters.length - changed}}
+      <template v-if="ready">
+        <p>Всего глав {{chapters.length}} · С изменениями {{changed}} · Без изменений {{chapters.length - changed - blocked}} · Заблокировано {{blocked}}
           · Без рабочей версии {{chapters.filter(c => c.unopened).length}}<br>
           Изменённых участков {{changes.length}} · Конфликтов {{changes.filter(c => c.kind === 'conflict').length}}
         </p>
-        <p v-if="!changed">Обновление не требуется</p>
+        <p v-if="!changed">{{blocked ? 'Нет доступных изменений' : 'Обновление не требуется'}}</p>
         <fieldset v-else :disabled="applying">
           <div class="line">
             <button @click="select(chapters, true)">Выбрать бесконфликтные изменения</button>
@@ -67,7 +67,8 @@ export default {
           <div class="renorm-list">
             <section v-for="c in chapters" :key="c.chapter">
               <strong>Глава {{c.chapter}} · {{model.titles[c.chapter - 1]}}</strong>
-              <label v-if="c.prepare">
+              <small v-if="c.blocked">Границы не подтверждены</small>
+              <label v-else-if="c.prepare">
                 <input type="checkbox" class="renorm-prepare" v-model="c.checked"> Обновить подготовку
               </label>
               <small v-else-if="!c.changes.length">{{c.unopened ? 'Подготовка актуальна' : 'Без изменений'}}</small>
@@ -123,7 +124,7 @@ export default {
       <div class="line">
         <button id="cancelRenorm" class="push" @click="cancel" :disabled="applying">Отмена</button>
         <button v-if="error || issues.length" @click="retry">Сравнить заново</button>
-        <button id="applyRenorm" class="primary" @click="apply" :disabled="issues.length || !impact || applying">
+        <button id="applyRenorm" class="primary" @click="apply" :disabled="!impact || applying">
           {{applying ? 'Сохранение…' : 'Применить выбранные изменения'}}
         </button>
       </div>
@@ -132,6 +133,7 @@ export default {
   setup(_, { expose }) {
     const dialog = ref(null), chapters = ref([]), issues = ref([]), impact = ref(null), error = ref('')
     const running = ref(false), applying = ref(false), ready = ref(false), done = ref(0), total = ref(0)
+    const blocked = computed(() => chapters.value.filter(c => c.blocked).length)
     const changes = computed(() => chapters.value.flatMap(c => c.changes))
     const changed = computed(() => chapters.value.filter(c => c.prepare || c.changes.length).length)
     const payload = computed(() => selection(chapters.value))
@@ -166,11 +168,15 @@ export default {
           done.value = report.done
           total.value = report.total
           if (report.status === 'ready') {
-            issues.value = report.issues ?? []
-            if (issues.value.length) {
-              ready.value = true
-              return
+            issues.value = [...(report.issues ?? [])]
+            const reasons = new Set(issues.value.map(issue => issue.chapter))
+            for (const {chapter, blocked} of report.chapters) {
+              if (blocked && !reasons.has(chapter)) issues.value.push({
+                chapter, title: model.titles[chapter - 1], reason: 'uncertain_range',
+                detail: 'После изменения границ нет подтверждения источника главы.',
+              })
             }
+            issues.value.sort((a, b) => a.chapter - b.chapter)
             for (const chapter of report.chapters) {
               for (const change of chapter.changes) {
                 change.mode = change.selected ? 'replace' : 'keep'
@@ -221,10 +227,12 @@ export default {
       close()
     }
     async function apply() {
-      if (issues.value.length || !impact.value || applying.value) return
+      if (!impact.value || applying.value) return
+      const confirmHistory = Boolean(impact.value.historyLoss)
+      if (confirmHistory && !confirm('Очистить историю изменяемых глав? Операций будет удалено ' + impact.value.historyLoss)) return
       applying.value = true
       try {
-        await api('renorm-apply', { token, ...payload.value })
+        await api('renorm-apply', { token, ...payload.value, confirmHistory })
         close()
         await task('Обновление книги…', async () => {
           await refreshAfterNormalization()
@@ -239,7 +247,7 @@ export default {
     }
     expose({ show })
     return {
-      model, voiceLabel, dialog, ready, applying, running, done, total, chapters, issues, changes, changed,
+      model, voiceLabel, dialog, ready, applying, running, done, total, chapters, issues, changes, changed, blocked,
       payload, impact, error, select, versions, interval, cancel, apply, retry() { cancel(); show() },
     }
   },
