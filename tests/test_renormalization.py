@@ -88,15 +88,50 @@ class PreviewTests(QueueCase):
         state.pop("normalization")
         state["rows"] = [dict(text="Совсем другой раздел.", gap=0)]
         projects.save(self.folder, state)
-        self.assertIn("Границы глав", self.preview("error")[1]["error"])
+        token, report = self.preview()
+        self.assertEqual(report["issues"][0]["reason"], "no_anchor")
+        for action in ("renorm-estimate", "renorm-apply"):
+            with self.assertRaisesRegex(ValueError, "Границы глав"):
+                api.dispatch(action, dict(token, prepareChapters=[2]))
 
-    def test_missing_section(self):
+    def test_boundary_report(self):
         from studio_app import renormalization
 
         projects.open_chapter(dict(self.state, chapter=2))
+        state = projects.load(self.folder)
+        state["normalization"]["source"] = "old"
+        projects.save(self.folder, state)
         real = renormalization.chapters
         with patch.object(renormalization, "chapters", lambda stream: [next(real(stream))]):
-            self.assertIn("Границы глав", self.preview("error")[1]["error"])
+            issues = self.preview()[1]["issues"]
+        self.assertEqual([(i["chapter"], i["title"], i["reason"]) for i in issues],
+                         [(1, "Утро", "source_changed"), (2, "", "extra_chapter")])
+        self.assertTrue(all(i["detail"] for i in issues))
+
+    def test_repeated_anchor(self):
+        state = projects.load(self.folder)
+        state.pop("normalization")
+        state["rows"] = [dict(text="Повтор.", gap=0)]
+        projects.save(self.folder, state)
+        self.record_chapter()
+
+        def snapshot():
+            return (store.documents(self.root, "*"),
+                    {p.name: p.read_bytes() for p in self.folder.glob("*.wav")})
+
+        before = snapshot()
+        self.assertTrue(before[1])
+        real = library.fresh_rows
+
+        def repeated(*args, **kwargs):
+            rows, blocks = real(*args, **kwargs)
+            rows[0]["text"] = "Повтор."
+            return rows, blocks
+
+        with patch.object(library, "fresh_rows", repeated):
+            issues = self.preview()[1]["issues"]
+        self.assertEqual([(i["chapter"], i["reason"]) for i in issues], [(1, "no_anchor")])
+        self.assertEqual(snapshot(), before)
 
     def test_changed_dictionary(self):
         from studio_app.lexicon import accent_file

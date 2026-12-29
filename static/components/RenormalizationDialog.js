@@ -41,7 +41,19 @@ export default {
       <p v-if="running" role="status">Обработано глав {{done}} из {{total || '…'}}
         <progress :max="total || 1" :value="total ? done : null"></progress>
       </p>
-      <template v-if="ready">
+      <template v-if="ready && issues.length">
+        <p role="alert">Границы глав не подтверждены. Применение изменений недоступно.</p>
+        <details>
+          <summary>Подробнее ({{issues.length}})</summary>
+          <ol class="renorm-list">
+            <li v-for="issue in issues" :key="issue.chapter + ':' + issue.reason">
+              <strong>Глава {{issue.chapter}}<span v-if="issue.title"> · {{issue.title}}</span></strong>
+              <p>{{issue.detail}}</p>
+            </li>
+          </ol>
+        </details>
+      </template>
+      <template v-else-if="ready">
         <p>Всего глав {{chapters.length}} · С изменениями {{changed}} · Без изменений {{chapters.length - changed}}
           · Без рабочей версии {{chapters.filter(c => c.unopened).length}}<br>
           Изменённых участков {{changes.length}} · Конфликтов {{changes.filter(c => c.kind === 'conflict').length}}
@@ -110,15 +122,15 @@ export default {
       <p v-if="error" role="alert">{{error}}</p>
       <div class="line">
         <button id="cancelRenorm" class="push" @click="cancel" :disabled="applying">Отмена</button>
-        <button v-if="error" @click="retry">Сравнить заново</button>
-        <button id="applyRenorm" class="primary" @click="apply" :disabled="!impact || applying">
+        <button v-if="error || issues.length" @click="retry">Сравнить заново</button>
+        <button id="applyRenorm" class="primary" @click="apply" :disabled="issues.length || !impact || applying">
           {{applying ? 'Сохранение…' : 'Применить выбранные изменения'}}
         </button>
       </div>
     </dialog>
   `,
   setup(_, { expose }) {
-    const dialog = ref(null), chapters = ref([]), impact = ref(null), error = ref('')
+    const dialog = ref(null), chapters = ref([]), issues = ref([]), impact = ref(null), error = ref('')
     const running = ref(false), applying = ref(false), ready = ref(false), done = ref(0), total = ref(0)
     const changes = computed(() => chapters.value.flatMap(c => c.changes))
     const changed = computed(() => chapters.value.filter(c => c.prepare || c.changes.length).length)
@@ -154,6 +166,11 @@ export default {
           done.value = report.done
           total.value = report.total
           if (report.status === 'ready') {
+            issues.value = report.issues ?? []
+            if (issues.value.length) {
+              ready.value = true
+              return
+            }
             for (const chapter of report.chapters) {
               for (const change of chapter.changes) {
                 change.mode = change.selected ? 'replace' : 'keep'
@@ -193,6 +210,7 @@ export default {
       run++
       token = null
       chapters.value = []
+      issues.value = []
       impact.value = null
       running.value = ready.value = false
       dialog.value.close()
@@ -203,7 +221,7 @@ export default {
       close()
     }
     async function apply() {
-      if (!impact.value || applying.value) return
+      if (issues.value.length || !impact.value || applying.value) return
       applying.value = true
       try {
         await api('renorm-apply', { token, ...payload.value })
@@ -221,7 +239,7 @@ export default {
     }
     expose({ show })
     return {
-      model, voiceLabel, dialog, ready, applying, running, done, total, chapters, changes, changed,
+      model, voiceLabel, dialog, ready, applying, running, done, total, chapters, issues, changes, changed,
       payload, impact, error, select, versions, interval, cancel, apply, retry() { cancel(); show() },
     }
   },

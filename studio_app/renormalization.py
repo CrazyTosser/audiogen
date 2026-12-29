@@ -52,27 +52,31 @@ def _audio(folder):
     return files, projects.chapter_takes(folder, readonly=True)
 
 
-def _check_boundaries(items, path, voice, rules, digest):
-    error = "Границы глав не подтверждены. Нельзя безопасно привязать записи."
+def boundary_report(items, path, voice, rules, digest):
+    issues = []
     for key, n in store.chapters_after(path.name, voice, len(items)):
         if key.split("/")[0] == projects.project_key(path, voice, n, rules, digest, readonly=True):
-            raise ValueError(error)
+            issues.append(dict(chapter=n, title="", reason="extra_chapter",
+                               detail="Сохранённая глава отсутствует в текущем разбиении книги."))
     # A legacy chapter number alone is not proof of identity. Require a
     # matching fragment that occurs in only one section of the current book.
     counts = Counter(text for item in items.values()
                      for text in {row["text"] for row in item["fresh"]})
-    for item in items.values():
+    for n, item in items.items():
         state = item["state"]
         if not state:
             continue
         base = state.get("normalization") or {}
         if base.get("source"):
             if base["source"] != item["meta"]["source"]:
-                raise ValueError(error)
+                issues.append(dict(chapter=n, title=item["title"], reason="source_changed",
+                                   detail="Исходный текст главы отличается от сохранённого."))
             continue
         anchors = {row["text"] for row in item["fresh"] if counts[row["text"]] == 1}
         if not any(row["text"] in anchors for row in state["rows"]):
-            raise ValueError(error)
+            issues.append(dict(chapter=n, title=item["title"], reason="no_anchor",
+                               detail="В старом проекте нет совпадения, уникального для этой главы."))
+    return sorted(issues, key=lambda issue: issue["chapter"])
 
 
 def _calculate(book, voice, token):
@@ -92,7 +96,8 @@ def _calculate(book, voice, token):
         with _lock:
             if token not in _sessions:
                 return
-        fresh, blocks = library.fresh_rows(lines, rules)
+        titles = []
+        fresh, blocks = library.fresh_rows(lines, rules, on_title=titles.append)
         meta = library.source_info(lines, blocks, cache)
         key = projects.project_key(path, voice, n, rules, digest, readonly=True)
         folder = settings.OUT / key
@@ -113,13 +118,14 @@ def _calculate(book, voice, token):
         report.append(dict(chapter=n, changes=changes, unopened=state is None,
                            prepare=state is None and fresh != saved))
         items[n] = dict(folder=folder, state=state, audio=audio, fresh=fresh, meta=meta,
-                        cached=cached, saved=saved, changes=changes)
+                        cached=cached, saved=saved, changes=changes,
+                        title=titles[0][:70] if titles else "")
         with _lock:
             job["done"] = n
 
-    _check_boundaries(items, path, voice, rules, digest)
+    issues = boundary_report(items, path, voice, rules, digest)
     with _lock:
-        job.update(status="ready", chapters=report, inputs=inputs, items=items)
+        job.update(status="ready", chapters=report, inputs=inputs, items=items, issues=issues)
 
 
 def preview(book, voice, token):
@@ -132,6 +138,8 @@ def preview(book, voice, token):
 
 
 def _selection(job, choices, prepare):
+    if job["issues"]:
+        raise ValueError("Границы глав не подтверждены. Проверьте подробности сравнения.")
     items = job["items"]
     if not isinstance(choices, dict) or not isinstance(prepare, list):
         raise ValueError("Некорректный выбор.")
@@ -208,7 +216,8 @@ def dispatch(action, data):
             del _sessions[token]
             return {}
         if action == "renorm-status":
-            return {k: job[k] for k in ("status", "error", "done", "total", "chapters") if k in job}
+            fields = ("status", "error", "done", "total", "chapters", "issues")
+            return {k: job[k] for k in fields if k in job}
         if job["status"] != "ready":
             raise ValueError("Сравнение ещё не завершено.")
     choices = data.get("choices", {})
